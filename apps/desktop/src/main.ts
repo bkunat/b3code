@@ -12,6 +12,8 @@ import * as NodeServices from "@effect/platform-node/NodeServices";
 // @effect-diagnostics-next-line nodeBuiltinImport:off - Version output must flush before Electron exits, without acquiring the runtime.
 import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";
+import * as Cause from "effect/Cause";
+import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 
@@ -31,6 +33,7 @@ import * as ElectronShell from "./electron/ElectronShell.ts";
 import * as ElectronTheme from "./electron/ElectronTheme.ts";
 import * as ElectronWindow from "./electron/ElectronWindow.ts";
 import * as DesktopApp from "./app/DesktopApp.ts";
+import { importB3Preferences } from "./app/B3PreferenceImport.ts";
 import * as DesktopWebLinks from "./app/DesktopWebLinks.ts";
 import * as DesktopAppIdentity from "./app/DesktopAppIdentity.ts";
 import * as DesktopProfile from "./app/DesktopProfile.ts";
@@ -176,6 +179,21 @@ const layerDesktopApplicationRuntime = layerDesktopApplication.pipe(
 
 // Finish pre-ready setup before opening desktop stores.
 const layerDesktopRuntime = layerDesktopProfile.pipe(
+  Layer.tap((context) => {
+    const { officialPreferencesStateDir, stateDir } = Context.get(
+      context,
+      DesktopEnvironment.DesktopEnvironment,
+    );
+    if (officialPreferencesStateDir === undefined) return Effect.void;
+    return Effect.tryPromise({
+      try: () =>
+        importB3Preferences({
+          officialStateDir: officialPreferencesStateDir,
+          b3StateDir: stateDir,
+        }),
+      catch: (cause) => new Cause.UnknownError(cause, "Preference file import failed"),
+    }).pipe(Effect.catch((error) => Effect.logWarning("Could not import T3 preferences", error)));
+  }),
   Layer.flatMap((profileContext) =>
     layerDesktopApplicationRuntime.pipe(Layer.provideMerge(Layer.succeedContext(profileContext))),
   ),

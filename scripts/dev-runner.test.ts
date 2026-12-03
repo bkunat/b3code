@@ -64,6 +64,24 @@ function mockProcess(exit: number | PlatformError.PlatformError) {
 // The runner locks its home on disk, so tests never point it at a shared path.
 const devServerHome = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "t3code-dev-runner-"));
 afterAll(() => NodeFS.rmSync(devServerHome, { recursive: true, force: true }));
+const testHome = NodePath.join(devServerHome, "home");
+const testCwd = NodePath.join(devServerHome, "checkout");
+NodeFS.mkdirSync(NodePath.join(testCwd, ".git"), { recursive: true });
+
+const testLayer = Layer.mergeAll(
+  Layer.succeed(HostProcess.HomeDirectory, testHome),
+  Layer.succeed(HostProcess.WorkingDirectory, testCwd),
+  Layer.succeed(HostProcess.Environment, {}),
+  Layer.effect(
+    FileSystem.FileSystem,
+    Effect.map(FileSystem.FileSystem, (fs) => ({
+      ...fs,
+      // Treat checkout-local build outputs as absent without consulting the real checkout.
+      exists: (file) =>
+        file.startsWith(devServerHome + NodePath.sep) ? fs.exists(file) : Effect.succeed(false),
+    })),
+  ).pipe(Layer.provideMerge(NodeServices.layer)),
+);
 
 const devServerInput = {
   mode: "dev:server",
@@ -80,7 +98,7 @@ const devServerInput = {
   runArgs: ["--inspect", "secret-token-value"],
 } as const;
 
-it.layer(NodeServices.layer)("dev-runner", (it) => {
+it.layer(testLayer)("dev-runner", (it) => {
   describe("createDevRunnerEnv", () => {
     it.effect("forwards the reusable auth token to web dev and removes it for desktop", () =>
       Effect.gen(function* () {
@@ -228,12 +246,13 @@ it.layer(NodeServices.layer)("dev-runner", (it) => {
     it("ignores the parent T3 server's T3CODE_PORT and T3CODE_HOST", () => {
       const result = NodeChildProcess.spawnSync(
         process.execPath,
-        ["scripts/dev-runner.ts", "dev:server", "--dry-run"],
+        [NodePath.join(import.meta.dirname, "dev-runner.ts"), "dev:server", "--dry-run"],
         {
-          cwd: NodePath.resolve(import.meta.dirname, ".."),
+          cwd: testCwd,
           encoding: "utf8",
           env: {
-            ...process.env,
+            HOME: testHome,
+            USERPROFILE: testHome,
             T3CODE_PORT: "3773",
             T3CODE_HOST: "0.0.0.0",
           },
@@ -575,7 +594,7 @@ it.layer(NodeServices.layer)("dev-runner", (it) => {
       Effect.gen(function* () {
         const env = yield* createDevRunnerEnv({
           mode: "dev",
-          baseEnv: { T3CODE_HOME: "/home/user/.t3" },
+          baseEnv: { T3CODE_HOME: NodePath.join(testHome, "official") },
           serverOffset: 0,
           webOffset: 0,
           t3Home: undefined,
@@ -588,10 +607,11 @@ it.layer(NodeServices.layer)("dev-runner", (it) => {
         });
 
         assert.equal(env.T3CODE_HOME, undefined);
+        assert.equal(env.B3CODE_HOME, NodePath.join(testHome, ".b3code", "dev"));
       }),
     );
 
-    it.effect("expands a home-relative T3 home the way the server does", () =>
+    it.effect("expands a home-relative B3 home the way the server does", () =>
       Effect.gen(function* () {
         const path = yield* Path.Path;
         const homeFor = (t3Home: string) =>
@@ -608,20 +628,25 @@ it.layer(NodeServices.layer)("dev-runner", (it) => {
             port: undefined,
             devUrl: undefined,
           }).pipe(
-            Effect.provideService(HostProcess.HomeDirectory, "/home/dev"),
-            Effect.map((env) => env.T3CODE_HOME),
+            Effect.provideService(Path.Path, {
+              ...path,
+              resolve: (...segments) => path.resolve(testCwd, ...segments),
+            }),
+            Effect.map((env) => env.B3CODE_HOME),
           );
 
-        assert.equal(yield* homeFor("~/t3-dev"), path.join("/home/dev", "t3-dev"));
-        assert.equal(yield* homeFor("~"), "/home/dev");
-        assert.equal(yield* homeFor("~\\t3-dev"), path.join("/home/dev", "t3-dev"));
-        assert.equal(yield* homeFor("  ~/t3-dev  "), path.join("/home/dev", "t3-dev"));
-        assert.equal(yield* homeFor("~someone/t3-dev"), path.resolve("~someone/t3-dev"));
-        assert.equal(yield* homeFor("relative/t3-dev"), path.resolve("relative/t3-dev"));
-        assert.equal(yield* homeFor("/tmp/t3-dev"), path.resolve("/tmp/t3-dev"));
-        // An explicit ~/.t3 would put state in the live userdata; leaving it implicit selects ~/.t3/dev.
-        assert.equal(yield* homeFor("~/.t3"), undefined);
-        assert.equal(yield* homeFor("/home/dev/.t3/"), undefined);
+        assert.equal(yield* homeFor("~/t3-dev"), path.join(testHome, "t3-dev"));
+        assert.equal(yield* homeFor("~"), testHome);
+        assert.equal(yield* homeFor("~\\t3-dev"), path.join(testHome, "t3-dev"));
+        assert.equal(yield* homeFor("  ~/t3-dev  "), path.join(testHome, "t3-dev"));
+        assert.equal(yield* homeFor("~someone/t3-dev"), path.join(testCwd, "~someone", "t3-dev"));
+        assert.equal(yield* homeFor("relative/t3-dev"), path.join(testCwd, "relative", "t3-dev"));
+        const absolute = path.join(devServerHome, "t3-dev");
+        assert.equal(yield* homeFor(absolute), absolute);
+        // The dev runner keeps explicit requests for the default B3 home in dev storage.
+        const devHome = path.join(testHome, ".b3code", "dev");
+        assert.equal(yield* homeFor("~/.b3code"), devHome);
+        assert.equal(yield* homeFor(`${path.join(testHome, ".b3code")}${path.sep}`), devHome);
       }),
     );
 
@@ -835,13 +860,13 @@ it.layer(NodeServices.layer)("dev-runner", (it) => {
       });
     });
 
-    describe("t3 home precedence", () => {
+    describe("B3 home precedence", () => {
       const makeWorktree = Effect.acquireRelease(
         Effect.sync(() => {
-          const root = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "t3-devrunner-"));
+          const root = NodeFS.mkdtempSync(NodePath.join(devServerHome, "worktree-"));
           NodeFS.writeFileSync(
             NodePath.join(root, ".git"),
-            "gitdir: /elsewhere/.git/worktrees/x\n",
+            `gitdir: ${NodePath.join(testCwd, ".git", "worktrees", "x")}\n`,
           );
           return root;
         }),
@@ -871,15 +896,13 @@ it.layer(NodeServices.layer)("dev-runner", (it) => {
             Effect.provide(Layer.mergeAll(emptyConfigLayer, netServiceLayer, spawnerLayer)),
             Effect.provideService(HostProcess.Platform, "linux"),
             Effect.provideService(HostProcess.WorkingDirectory, input.cwd),
-            // No ~/.t3 here, so these runs never seed from this machine's install.
-            Effect.provideService(HostProcess.HomeDirectory, NodePath.join(input.cwd, "home")),
             Effect.provideService(
               HostProcess.Environment,
-              input.ambientHome === undefined ? {} : { T3CODE_HOME: input.ambientHome },
+              input.ambientHome === undefined ? {} : { B3CODE_HOME: input.ambientHome },
             ),
           );
 
-          return captured?.T3CODE_HOME;
+          return captured?.B3CODE_HOME;
         });
 
       it.effect("prefers an explicit --home-dir over the worktree default", () =>
@@ -904,11 +927,11 @@ it.layer(NodeServices.layer)("dev-runner", (it) => {
             cwd: root,
             ambientHome: path.join(root, "ambient-home"),
           });
-          assert.equal(home, path.join(path.resolve(root), ".t3"));
+          assert.equal(home, path.join(path.resolve(root), ".b3code"));
         }).pipe(Effect.scoped),
       );
 
-      it.effect("prefers the worktree .t3 over an ambient T3CODE_HOME", () =>
+      it.effect("prefers the worktree .b3code over an ambient B3CODE_HOME", () =>
         Effect.gen(function* () {
           const path = yield* Path.Path;
           const root = yield* makeWorktree;
@@ -917,17 +940,17 @@ it.layer(NodeServices.layer)("dev-runner", (it) => {
             cwd: root,
             ambientHome: path.join(root, "ambient-home"),
           });
-          assert.equal(home, path.join(path.resolve(root), ".t3"));
+          assert.equal(home, path.join(path.resolve(root), ".b3code"));
         }).pipe(Effect.scoped),
       );
 
-      it.effect("seeds a worktree database from ~/.t3 only when it has none", () =>
+      it.effect("seeds a worktree database from ~/.b3code only when it has none", () =>
         Effect.gen(function* () {
           const path = yield* Path.Path;
           const root = yield* makeWorktree;
           const home = path.join(root, "home");
-          NodeFS.mkdirSync(path.join(home, ".t3", "userdata"), { recursive: true });
-          NodeFS.writeFileSync(path.join(home, ".t3", "userdata", "statev2.sqlite"), "");
+          NodeFS.mkdirSync(path.join(home, ".b3code", "userdata"), { recursive: true });
+          NodeFS.writeFileSync(path.join(home, ".b3code", "userdata", "statev2.sqlite"), "");
 
           const spawnedArgs = (seed: boolean | undefined) =>
             Effect.gen(function* () {
@@ -957,11 +980,11 @@ it.layer(NodeServices.layer)("dev-runner", (it) => {
 
           assert.deepStrictEqual(yield* spawnedArgs(false), []);
           const [seedArgs] = yield* spawnedArgs(undefined);
-          assert.includeMembers([...(seedArgs ?? [])], ["--base-dir", path.join(root, ".t3")]);
+          assert.includeMembers([...(seedArgs ?? [])], ["--base-dir", path.join(root, ".b3code")]);
 
           // Either database means the worktree already has data.
           for (const name of ["state.sqlite", "statev2.sqlite"]) {
-            const file = path.join(root, ".t3", "userdata", name);
+            const file = path.join(root, ".b3code", "userdata", name);
             NodeFS.mkdirSync(path.dirname(file), { recursive: true });
             NodeFS.writeFileSync(file, "");
             assert.deepStrictEqual(yield* spawnedArgs(undefined), []);
@@ -982,7 +1005,7 @@ it.layer(NodeServices.layer)("dev-runner", (it) => {
             const path = yield* Path.Path;
             const root = yield* makeWorktree;
             const home = path.join(root, "home");
-            const source = path.join(home, ".t3", "userdata", "statev2.sqlite");
+            const source = path.join(home, ".b3code", "userdata", "statev2.sqlite");
             NodeFS.mkdirSync(path.dirname(source), { recursive: true });
             NodeFS.writeFileSync(source, "");
             const spawned: Array<ReadonlyArray<string>> = [];
@@ -1044,14 +1067,14 @@ it.layer(NodeServices.layer)("dev-runner", (it) => {
           }).pipe(Effect.scoped),
       );
 
-      it.effect("falls back to an ambient T3CODE_HOME outside a worktree", () =>
+      it.effect("falls back to an ambient B3CODE_HOME outside a worktree", () =>
         Effect.gen(function* () {
           const path = yield* Path.Path;
           const root = yield* makeWorktree;
           const ambientHome = path.join(root, "ambient-home");
           const home = yield* spawnedHome({
             t3Home: undefined,
-            cwd: NodeOS.tmpdir(),
+            cwd: testCwd,
             ambientHome,
           });
           assert.equal(home, path.resolve(ambientHome));

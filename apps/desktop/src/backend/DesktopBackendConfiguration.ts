@@ -58,6 +58,9 @@ const DESKTOP_BACKEND_ENV_NAMES = new Set([
   "T3CODE_TAILSCALE_SERVE",
   "T3CODE_TAILSCALE_SERVE_PORT",
   "T3CODE_CLI_PATH",
+  "T3CODE_HOME",
+  "T3CODE_TRACE_FILE",
+  "B3CODE_HOME",
   "VITE_DEV_SERVER_URL",
 ]);
 
@@ -473,6 +476,9 @@ const resolvePrimaryStartConfig = Effect.fn("desktop.backendConfiguration.resolv
       cwd: environment.backendCwd,
       env: {
         ...backendChildEnvironment(env),
+        ...(environment.stateDir === environment.path.join(environment.baseDir, "userdata")
+          ? { B3CODE_HOME: environment.baseDir }
+          : {}),
         ELECTRON_RUN_AS_NODE: "1",
         T3CODE_DESKTOP_SHELL_DISCOVERY_PENDING: "1",
         [DESKTOP_HOST_SCOPE_ENV]: input.hostScope,

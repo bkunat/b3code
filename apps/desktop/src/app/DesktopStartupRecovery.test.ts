@@ -160,7 +160,7 @@ it.effect("shows local logs and lets the user copy details or quit", () =>
     );
     yield* SubscriptionRef.set(state.primaryBackendStartup, recoveryFailure);
     const html = yield* Deferred.await(rendered);
-    expect(html).toContain("/test/.t3/userdata/logs");
+    expect(html).toContain("/test/.b3code/userdata/logs");
     expect(html).toContain("Failure details");
     const links = Array.from(html.matchAll(/href="([^"]+)"/g), ([, href]) => href);
     expect(links).toEqual([

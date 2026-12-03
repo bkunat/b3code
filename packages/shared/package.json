@@ -3,6 +3,10 @@
   "private": true,
   "type": "module",
   "exports": {
+    "./b3StoragePaths": {
+      "types": "./src/b3StoragePaths.ts",
+      "import": "./src/b3StoragePaths.ts"
+    },
     "./png": {
       "types": "./src/png.ts",
       "import": "./src/png.ts"

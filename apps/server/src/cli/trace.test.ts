@@ -43,9 +43,9 @@ const traceSummaryFixture = Effect.gen(function* () {
   const fs = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
   const baseDir = yield* fs.makeTempDirectoryScoped();
-  const traceFilePath = path.join(baseDir, "trace.ndjson");
+  const traceFilePath = path.join(baseDir, "userdata", "logs", "server.trace.ndjson");
   const rotatedPath = `${traceFilePath}.1`;
-  yield* fs.makeDirectory(rotatedPath);
+  yield* fs.makeDirectory(rotatedPath, { recursive: true });
 
   const run = Command.runWith(traceCommand, { version: "0.0.0" })([
     "summary",
@@ -55,7 +55,10 @@ const traceSummaryFixture = Effect.gen(function* () {
     Effect.provide(
       ConfigProvider.layer(
         ConfigProvider.fromEnv({
-          env: { T3CODE_TRACE_FILE: traceFilePath, T3CODE_TRACE_MAX_FILES: "2" },
+          env: {
+            T3CODE_TRACE_FILE: path.join(baseDir, "official-trace.ndjson"),
+            T3CODE_TRACE_MAX_FILES: "2",
+          },
         }),
       ),
     ),

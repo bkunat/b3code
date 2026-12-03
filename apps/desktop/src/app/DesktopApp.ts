@@ -209,7 +209,7 @@ const startLocalBackend = Effect.gen(function* () {
   yield* installDesktopIpcHandlers();
   yield* logBootstrapInfo("bootstrap ipc handlers registered");
   // Before any window: the preload merges these items before the app reads storage.
-  if (environment.userDataDirectoryOverride === undefined) {
+  if (environment.platform !== "darwin" && environment.userDataDirectoryOverride === undefined) {
     yield* (yield* DesktopLegacyLocalStorage.DesktopLegacyLocalStorage).load(
       yield* (yield* DesktopAppIdentity.DesktopAppIdentity).resolveUserDataPath,
     );

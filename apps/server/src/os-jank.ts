@@ -1,5 +1,10 @@
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import {
+  assertB3StoragePaths,
+  b3ServerStoragePaths,
+  B3_HOME_NAME,
+} from "@t3tools/shared/b3StoragePaths";
+import {
   buildEnvironmentCaptureCommand,
   extractEnvironmentValues,
   listExistingPosixCliDirs,
@@ -13,6 +18,7 @@ import {
   WindowsShellEnvironment,
 } from "@t3tools/shared/shell";
 import * as Duration from "effect/Duration";
+import * as Config from "effect/Config";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Option from "effect/Option";
@@ -23,6 +29,7 @@ import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 // @effect-diagnostics-next-line nodeBuiltinImport:off -- the shared login shell probe runs synchronously through execFileSync.
 import * as NodeChildProcess from "node:child_process";
 import * as NodeOS from "node:os";
+import * as CliError from "effect/cli/CliError";
 
 function logPathHydrationWarning(message: string, error?: unknown): void {
   process.stderr.write(
@@ -299,10 +306,23 @@ export const expandHomePath = Effect.fn(function* (input: string) {
   return input;
 });
 
-export const resolveBaseDir = Effect.fn(function* (raw: string | undefined) {
+export const resolveBaseDir = Effect.fn(function* (raw: string | undefined, invokingHome?: string) {
   const { join, resolve } = yield* Path.Path;
-  if (!raw || raw.trim().length === 0) {
-    return join(yield* HostProcess.HomeDirectory, ".t3");
-  }
-  return resolve(yield* expandHomePath(raw.trim()));
+  const homeDirectory = invokingHome ?? (yield* HostProcess.HomeDirectory);
+  const officialHome = yield* Config.String("T3CODE_HOME").pipe(Config.option);
+  const baseDir = raw?.trim()
+    ? resolve(yield* expandHomePath(raw.trim()))
+    : join(homeDirectory, B3_HOME_NAME);
+  yield* Effect.try({
+    try: () =>
+      assertB3StoragePaths(
+        b3ServerStoragePaths(baseDir, join(baseDir, "userdata"), join(baseDir, "dev")),
+        homeDirectory,
+        undefined,
+        Option.getOrUndefined(officialHome),
+      ),
+    catch: (error) =>
+      new CliError.UserError({ cause: error instanceof Error ? error.message : String(error) }),
+  });
+  return baseDir;
 });

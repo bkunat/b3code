@@ -35,6 +35,7 @@ const layerDesktopProfile = (
   const environment = DesktopEnvironment.DesktopEnvironment.of({
     userDataDirectoryOverride,
     isDevelopment,
+    homeDirectory: "/tmp/b3-profile-home",
     appDataDirectory: "/tmp/app-data",
     platform,
   } as unknown as DesktopEnvironment.DesktopEnvironment["Service"]);
@@ -203,8 +204,8 @@ describe("DesktopProfile", () => {
 
         assert.isTrue(Exit.hasInterrupts(exit));
         assert.deepEqual(events, [
-          `setPath:userData:${override ?? "/tmp/app-data/t3code-v2"}`,
-          ...(override === undefined ? [] : [`setPath:sessionData:${override}`]),
+          `setPath:userData:${override ?? "/tmp/app-data/b3code-v2"}`,
+          `setPath:sessionData:${override ?? "/tmp/app-data/b3code-v2"}`,
           "requestSingleInstanceLock",
           "showErrorBox",
           "quit",

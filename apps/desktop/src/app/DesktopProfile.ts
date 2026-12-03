@@ -54,9 +54,7 @@ export const make = Effect.gen(function* () {
       ),
     );
   yield* electronApp.setPath("userData", userDataPath);
-  if (environment.userDataDirectoryOverride !== undefined) {
-    yield* electronApp.setPath("sessionData", userDataPath);
-  }
+  yield* electronApp.setPath("sessionData", userDataPath);
 
   // Quit is asynchronous, so abort before constructing any runtime stores.
   if (!(yield* electronApp.requestSingleInstanceLock)) {

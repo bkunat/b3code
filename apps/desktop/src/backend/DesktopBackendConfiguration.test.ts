@@ -88,7 +88,7 @@ function layerEnvironment(
         NodeServices.layer,
         NodeCrypto.layer,
         DesktopConfig.layerTest({
-          T3CODE_HOME: baseDir,
+          B3CODE_HOME: baseDir,
           T3CODE_PORT: "9999",
           T3CODE_MODE: "desktop",
           T3CODE_DESKTOP_LAN_HOST: "192.168.1.50",
@@ -296,6 +296,9 @@ describe("DesktopBackendConfiguration", () => {
           const config = yield* configuration.resolvePrimary.pipe(
             Effect.provideService(HostProcess.Environment, {
               VITE_DEV_SERVER_URL: "http://127.0.0.1:9998",
+              T3CODE_HOME: "/test/official",
+              T3CODE_TRACE_FILE: "/test/official/userdata/logs/server.trace.ndjson",
+              B3CODE_HOME: "/test/ambient-b3",
               OTEL_EXPORTER_OTLP_ENDPOINT: "https://collector.example.com/",
               T3CODE_OTLP_TRACES_URL: "https://legacy.example.com/v1/traces",
               T3CODE_OTEL_SDK_DISABLED: "false",
@@ -305,6 +308,9 @@ describe("DesktopBackendConfiguration", () => {
             }),
           );
           assert.isFalse(config.extendEnv);
+          assert.isUndefined(config.env.T3CODE_HOME);
+          assert.isUndefined(config.env.T3CODE_TRACE_FILE);
+          assert.equal(config.env.B3CODE_HOME, environment.baseDir);
           assert.isUndefined(config.env.VITE_DEV_SERVER_URL);
           assert.isUndefined(config.env.OTEL_EXPORTER_OTLP_ENDPOINT);
           assert.isUndefined(config.env.T3CODE_OTLP_TRACES_URL);

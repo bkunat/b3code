@@ -1,4 +1,5 @@
 // @effect-diagnostics nodeBuiltinImport:off - tests use POSIX path joining to match the Linux startup boundary.
+import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 import { assert, describe, it } from "@effect/vitest";
 
@@ -8,16 +9,18 @@ import {
   resolveLinuxDisableFeaturesSwitch,
 } from "./DesktopEarlyElectronStartup.ts";
 
+const homeDirectory = NodePath.join(NodeOS.tmpdir(), "b3-early-linux-fixture");
+
 describe("DesktopEarlyElectronStartup", () => {
   const joinPath = NodePath.posix.join;
 
   it("reads the persisted linux password-store preference before Electron is ready", () => {
     const preference = resolveEarlyLinuxPasswordStorePreference({
-      env: { T3CODE_HOME: "/home/user/.t3-test" },
-      homeDirectory: "/home/user",
+      env: { B3CODE_HOME: NodePath.join(homeDirectory, ".b3-test") },
+      homeDirectory,
       joinPath,
       readFileString: (path) => {
-        assert.equal(path, "/home/user/.t3-test/userdata/desktop-settings.json");
+        assert.equal(path, NodePath.join(homeDirectory, ".b3-test/userdata/desktop-settings.json"));
         return JSON.stringify({ linuxPasswordStore: "kwallet6" });
       },
     });
@@ -27,8 +30,8 @@ describe("DesktopEarlyElectronStartup", () => {
 
   it("accepts JSONC in the early desktop settings file", () => {
     const preference = resolveEarlyLinuxPasswordStorePreference({
-      env: { T3CODE_HOME: "/home/user/.t3-test" },
-      homeDirectory: "/home/user",
+      env: { B3CODE_HOME: NodePath.join(homeDirectory, ".b3-test") },
+      homeDirectory,
       joinPath,
       readFileString: () => `{
         // manually edited setting
@@ -42,7 +45,7 @@ describe("DesktopEarlyElectronStartup", () => {
   it("falls back to auto when the early settings document is missing or invalid", () => {
     const preference = resolveEarlyLinuxPasswordStorePreference({
       env: {},
-      homeDirectory: "/home/user",
+      homeDirectory,
       joinPath,
       readFileString: () => {
         throw new Error("missing");
@@ -133,8 +136,8 @@ describe("DesktopEarlyElectronStartup", () => {
 
 describe("Linux device scale persistence failures", () => {
   const input = {
-    env: { T3CODE_HOME: "/isolated" },
-    homeDirectory: "/home/user",
+    env: { B3CODE_HOME: "/isolated" },
+    homeDirectory,
     joinPath: NodePath.posix.join,
   };
 

@@ -26,7 +26,7 @@ it.effect.each([
     override: undefined,
     directoryProbes: [v1AlphaStorage, v1Storage],
     imported: Option.some({ "legacy-key": v1AlphaStorage }),
-    markers: [`${applicationSupport}/t3code-v2/v1-local-storage-imported`],
+    markers: [`${applicationSupport}/b3code-v2/v1-local-storage-imported`],
   },
   {
     name: "leaves the account's V1 storage unread with an explicit B3 profile",

@@ -33,7 +33,8 @@ import {
   readThemeFileGuarded,
 } from "../environmentTheme.ts";
 import { expandHomePath, resolveBaseDir } from "../os-jank.ts";
-import { isProcessAlive, readPersistedServerRuntimeState } from "../serverRuntimeState.ts";
+import { isServerOwnershipHeld } from "../serverOwnership.ts";
+import { readLiveServerRuntimeState } from "../serverRuntimeState.ts";
 import { baseDirFlag } from "./config.ts";
 
 const SparseSettings = Schema.Record(Schema.String, Schema.Unknown);
@@ -185,37 +186,39 @@ export class ThemeTargetMissingError extends Schema.TaggedError<ThemeTargetMissi
   }
 }
 
-const envT3Home = Config.String("T3CODE_HOME").pipe(Config.option);
+const envB3Home = Config.String("B3CODE_HOME").pipe(Config.option);
 const DEV_STATE_PLACEHOLDER_URL = new URL("http://localhost");
 
-const hasLiveServer = (statePath: string) =>
-  readPersistedServerRuntimeState(statePath).pipe(
-    Effect.map((state) => Option.isSome(state) && isProcessAlive(state.value.pid)),
-    Effect.orElseSucceed(() => false),
+const hasRunningServer = Effect.fn("theme.hasRunningServer")(function* (statePath: string) {
+  return (
+    Option.isSome(yield* readLiveServerRuntimeState(statePath)) || isServerOwnershipHeld(statePath)
   );
+});
 
-const resolveThemePaths = Effect.fn(function* (explicitBaseDir: Option.Option<string>) {
-  const envHome = Option.filter(yield* envT3Home, (value) => value.trim().length > 0);
+const resolveThemePaths = Effect.fn("theme.resolveThemePaths")(function* (
+  explicitBaseDir: Option.Option<string>,
+) {
+  const path = yield* Path.Path;
+  const envHome = Option.filter(yield* envB3Home, (value) => value.trim().length > 0);
   const configuredBaseDir = Option.orElse(explicitBaseDir, () => envHome);
   const baseDir = yield* resolveBaseDir(Option.getOrUndefined(configuredBaseDir));
-  const userdataPaths = yield* ServerConfig.deriveServerPaths(baseDir, undefined, {
-    baseDirIsExplicit: Option.isSome(configuredBaseDir),
-  });
-  // A dev server with an implicit home keeps its state in `dev`; follow it unless a
-  // `userdata` server is running too, the same order `t3 pair` checks.
-  let derivedPaths = userdataPaths;
+  const userdataPaths = yield* ServerConfig.deriveServerPaths(baseDir, undefined);
   if (
-    Option.isNone(configuredBaseDir) &&
-    !(yield* hasLiveServer(userdataPaths.serverRuntimeStatePath))
+    Option.isSome(configuredBaseDir) ||
+    (yield* hasRunningServer(userdataPaths.serverRuntimeStatePath))
   ) {
-    const devPaths = yield* ServerConfig.deriveServerPaths(baseDir, DEV_STATE_PLACEHOLDER_URL);
-    if (yield* hasLiveServer(devPaths.serverRuntimeStatePath)) derivedPaths = devPaths;
+    return userdataPaths;
   }
-  return {
-    settingsPath: derivedPaths.settingsPath,
-    themesDir: derivedPaths.environmentThemesDir,
-    serverRuntimeStatePath: derivedPaths.serverRuntimeStatePath,
-  };
+
+  const devHome = yield* resolveBaseDir(path.join(baseDir, "dev"));
+  const devPaths = yield* ServerConfig.deriveServerPaths(devHome, undefined);
+  if (yield* hasRunningServer(devPaths.serverRuntimeStatePath)) return devPaths;
+
+  // Direct server launches with --dev-url and an implicit home store state under dev itself.
+  const legacyDevPaths = yield* ServerConfig.deriveServerPaths(baseDir, DEV_STATE_PLACEHOLDER_URL);
+  return (yield* hasRunningServer(legacyDevPaths.serverRuntimeStatePath))
+    ? legacyDevPaths
+    : userdataPaths;
 });
 
 /** Propagate read errors to avoid overwriting unread settings with a sparse file. */
@@ -518,7 +521,7 @@ const themeSetCommand = Command.make("set", {
       if (targetIsFile) {
         yield* readSettingsObject(paths.settingsPath);
         const published = yield* publishThemeFile({
-          themesDir: paths.themesDir,
+          themesDir: paths.environmentThemesDir,
           filePath: target,
           explicitId: flags.id,
         });
@@ -530,7 +533,7 @@ const themeSetCommand = Command.make("set", {
       } else if (Option.isSome(flags.id)) {
         return yield* new ThemeIdFlagUnusedError({ themeId: target });
       } else if (isEnvironmentThemeId(target)) {
-        const known = yield* resolvableThemeIds(paths.themesDir);
+        const known = yield* resolvableThemeIds(paths.environmentThemesDir);
         if (!known.includes(target)) {
           return yield* new ThemeIdUnknownError({ themeId: target, known });
         }
@@ -575,7 +578,7 @@ const themeShowCommand = Command.make("show", { baseDir: baseDirFlag }).pipe(
           ? settings.defaultTheme
           : null;
 
-      const published = (yield* readPublishedThemes(paths.themesDir))
+      const published = (yield* readPublishedThemes(paths.environmentThemesDir))
         .map((theme) => theme.id)
         .toSorted();
 
@@ -586,7 +589,7 @@ const themeShowCommand = Command.make("show", { baseDir: baseDirFlag }).pipe(
       );
       yield* Console.log(
         published.length === 0
-          ? `Published themes: none (publish into ${paths.themesDir}).\n`
+          ? `Published themes: none (publish into ${paths.environmentThemesDir}).\n`
           : `Published themes: ${published.join(", ")}.\n`,
       );
     }),

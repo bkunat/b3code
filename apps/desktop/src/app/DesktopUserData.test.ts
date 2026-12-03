@@ -7,39 +7,34 @@ import * as PlatformError from "effect/PlatformError";
 
 import { clearStaleGpuCaches, resolveUserDataPath } from "./DesktopUserData.ts";
 
-it.effect.each(["t3code", "T3 Code (Alpha)"])(
-  "preserves Windows credential keys from %s without copying browser databases",
-  (sourceName) =>
-    Effect.gen(function* () {
-      const fs = yield* FileSystem.FileSystem;
-      const path = yield* Path.Path;
-      const directory = yield* fs.makeTempDirectoryScoped({ prefix: "t3-v2-profile-" });
-      const source = path.join(directory, sourceName);
-      const destination = path.join(directory, "t3code-v2");
-      const state = '{"os_crypt":{"encrypted_key":"test-encrypted-key"}}';
-      yield* fs.makeDirectory(path.join(directory, "T3 Code (Alpha)"), { recursive: true });
-      yield* fs.makeDirectory(path.join(source, "IndexedDB"), { recursive: true });
-      yield* fs.writeFileString(path.join(source, "Local State"), state);
-      yield* fs.writeFileString(path.join(source, "IndexedDB", "LOCK"), "V1 owns this database");
-      yield* resolveUserDataPath({
+it.effect("uses a separate B3 profile even when the official profiles exist", () =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem;
+    const path = yield* Path.Path;
+    const directory = yield* fs.makeTempDirectoryScoped({ prefix: "b3-profile-" });
+    for (const profile of ["t3code-v2", "T3 Code (Dev)"]) {
+      yield* fs.makeDirectory(path.join(directory, profile), { recursive: true });
+      yield* fs.writeFileString(path.join(directory, profile, "Local State"), "official");
+    }
+    for (const isDevelopment of [false, true]) {
+      const resolved = yield* resolveUserDataPath({
         appDataDirectory: directory,
-        isDevelopment: false,
-        platform: "win32",
+        homeDirectory: directory,
+        isDevelopment,
       });
-      assert.equal(yield* fs.readFileString(path.join(destination, "Local State")), state);
-      assert.equal(yield* fs.readFileString(path.join(source, "Local State")), state);
-      assert.isFalse(yield* fs.exists(path.join(destination, "IndexedDB")));
-      yield* fs.writeFileString(path.join(destination, "Local State"), "existing V2 state");
-      yield* resolveUserDataPath({
-        appDataDirectory: directory,
-        isDevelopment: false,
-        platform: "win32",
-      });
-      assert.equal(
-        yield* fs.readFileString(path.join(destination, "Local State")),
-        "existing V2 state",
-      );
-    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+      assert.equal(resolved, path.join(directory, isDevelopment ? "b3code-dev" : "b3code-v2"));
+      assert.isFalse(yield* fs.exists(resolved));
+    }
+    const profileAlias = path.join(directory, "alias");
+    yield* fs.symlink(path.join(directory, "t3code-v2"), profileAlias);
+    const error = yield* resolveUserDataPath({
+      appDataDirectory: directory,
+      homeDirectory: directory,
+      isDevelopment: false,
+      userDataDirectoryOverride: profileAlias,
+    }).pipe(Effect.flip);
+    assert.equal(error.category, "unsafe-profile-path");
+  }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
 );
 
 const gpuCacheDirectories = [
@@ -50,6 +45,51 @@ const gpuCacheDirectories = [
   "DawnWebGPUCache",
   "GPUPersistentCache",
 ];
+
+it.effect("refuses a Chromium cookie database hard-linked to the official profile", () =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem;
+    const path = yield* Path.Path;
+    const directory = yield* fs.makeTempDirectoryScoped({ prefix: "b3-profile-cookies-" });
+    const source = path.join(directory, "t3code-v2");
+    const destination = path.join(directory, "b3code-v2");
+    yield* fs.makeDirectory(source);
+    yield* fs.makeDirectory(destination);
+    yield* fs.writeFileString(path.join(source, "Cookies"), "fixture");
+    yield* fs.link(path.join(source, "Cookies"), path.join(destination, "Cookies"));
+    const error = yield* resolveUserDataPath({
+      homeDirectory: directory,
+      appDataDirectory: directory,
+      isDevelopment: false,
+    }).pipe(Effect.flip);
+    assert.equal(error.category, "unsafe-profile-path");
+  }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+);
+
+it.effect.each([
+  "Local Storage",
+  "Partitions",
+  "Local Storage/leveldb",
+  "Partitions/personal/IndexedDB",
+  "Service Worker/Database",
+])("rejects a Chromium store linked out of the B3 profile at %s", (store) =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem;
+    const path = yield* Path.Path;
+    const directory = yield* fs.makeTempDirectoryScoped({ prefix: "b3-linked-profile-" });
+    const official = path.join(directory, "t3code-v2", store);
+    const link = path.join(directory, "b3code-v2", store);
+    yield* fs.makeDirectory(official, { recursive: true });
+    yield* fs.makeDirectory(path.dirname(link), { recursive: true });
+    yield* fs.symlink(official, link);
+    const result = yield* resolveUserDataPath({
+      appDataDirectory: directory,
+      homeDirectory: directory,
+      isDevelopment: false,
+    }).pipe(Effect.result);
+    assert.equal(result._tag, "Failure");
+  }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+);
 
 it.effect.each([
   { profile: "written by Electron 44.10.0", marker: "44.10.0" },

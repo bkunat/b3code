@@ -687,6 +687,12 @@ const pausedMeasurementFixture = (storageCleanup?: StorageCleanupSettings) =>
     return { ...fixture, measuring, resume };
   });
 const cleanupTestLayer = GitVcsDriver.layer.pipe(
+  Layer.provideMerge(
+    Layer.effect(
+      HostProcess.HomeDirectory,
+      Effect.map(ServerConfig.ServerConfig, (config) => config.baseDir),
+    ),
+  ),
   Layer.provideMerge(ServerConfig.layerTest(process.cwd(), { prefix: "storage-cleanup-" })),
   Layer.provideMerge(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
 );
@@ -2715,9 +2721,14 @@ describe("orphan worktree reports", () => {
         Effect.gen(function* () {
           const fs = yield* FileSystem.FileSystem;
           const config = yield* ServerConfig.ServerConfig;
-          const checkout = yield* fs.makeTempDirectoryScoped({ prefix: "cleanup-dev-checkout-" });
-          yield* fs.writeFileString(`${checkout}/.git`, "gitdir: /repo/.git/worktrees/dev\n");
-          const baseDir = worktreeHome ? `${checkout}/.t3` : config.baseDir;
+          const checkout = yield* fs.realPath(
+            yield* fs.makeTempDirectoryScoped({ prefix: "cleanup-dev-checkout-" }),
+          );
+          yield* fs.writeFileString(
+            `${checkout}/.git`,
+            `gitdir: ${checkout}/repo/.git/worktrees/dev\n`,
+          );
+          const baseDir = worktreeHome ? `${checkout}/.b3code` : config.baseDir;
           const fixture = yield* cleanupFixture().pipe(
             Effect.provideService(ServerConfig.ServerConfig, {
               ...config,

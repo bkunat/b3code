@@ -11,10 +11,12 @@ import * as NetService from "@t3tools/shared/Net";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import { assert, describe, expect, it } from "@effect/vitest";
 import * as Cause from "effect/Cause";
+import * as Context from "effect/Context";
 import * as ConfigProvider from "effect/ConfigProvider";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as Fiber from "effect/Fiber";
+import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Sink from "effect/Sink";
 import * as Stream from "effect/Stream";
@@ -23,7 +25,9 @@ import { ChildProcess, ChildProcessSpawner } from "effect/process";
 import * as TestClock from "effect/testing/TestClock";
 import * as TestConsole from "effect/testing/TestConsole";
 import { Command, CliError } from "effect/cli";
+import { vi } from "vite-plus/test";
 
+import { B3_CLI_ROUTE_PREFIX } from "../b3RuntimeIdentity.ts";
 import { cli } from "../binCli.ts";
 import {
   SERVICE_LAUNCHER_CONTEXT_ENV,
@@ -37,9 +41,12 @@ import {
   persistServerRuntimeState,
   type PersistedServerRuntimeState,
 } from "../serverRuntimeState.ts";
+import { testB3Owner, withB3ProofFixture } from "../testUtils/b3RuntimeProof.ts";
+import { authCommand } from "./auth.ts";
 import { resolveHostCliCommand } from "./invocation.ts";
 import {
   DevServerNotProxiableError,
+  pairCommand,
   resolveTailscaleLocalTarget,
   ServePortOccupiedError,
   TailscaleServeTargetRefusedError,
@@ -47,6 +54,26 @@ import {
 
 import packageJson from "../../package.json" with { type: "json" };
 import { buildPairingAppLink } from "@t3tools/shared/remote";
+
+const LegacyPolicyPath = Context.Reference<string | undefined>("pair.test/LegacyPolicyPath", {
+  defaultValue: () => undefined,
+});
+
+// The legacy command fixtures exercise the upstream policy without B3's local-only limits.
+vi.mock(import("../policy/ManagedPolicy.ts"), async (importOriginal) => {
+  const policy = await importOriginal();
+  return {
+    ...policy,
+    layer: Layer.unwrap(
+      Effect.gen(function* () {
+        const path = yield* LegacyPolicyPath;
+        return path === undefined
+          ? policy.layerTest()
+          : Layer.effect(policy.ManagedPolicy, policy.load(path));
+      }),
+    ),
+  };
+});
 
 const layerCliRuntime = Layer.mergeAll(NodeServices.layer, NodeCrypto.layer, NetService.layer);
 
@@ -84,7 +111,8 @@ describe("pair tailscale local target", () => {
   });
 });
 
-const runCli = (args: ReadonlyArray<string>) => Command.runWith(cli, { version: "0.0.0" })(args);
+const legacyCli = Command.make("t3").pipe(Command.withSubcommands([pairCommand, authCommand]));
+const runCli = Command.runWith(legacyCli, { version: "0.0.0" });
 
 const provideCliTestLayers = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
   Effect.provide(effect, Layer.mergeAll(layerCliRuntime, TestConsole.layer));
@@ -100,6 +128,23 @@ const captureStdout = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
       );
     }),
   );
+
+it.effect.each(["pair", "auth"])("B3 rejects %s without creating a server home", (command) =>
+  provideCliTestLayers(
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const root = yield* fs.makeTempDirectoryScoped({ prefix: "b3-cli-no-pair-" });
+      const baseDir = NodePath.join(root, "home");
+      const error = yield* Command.runWith(cli, { version: "0.0.0" })([
+        command,
+        "--base-dir",
+        baseDir,
+      ]).pipe(Effect.flip);
+      assert.include(String(error), `Unknown command "${command}"`);
+      assert.isFalse(yield* fs.exists(baseDir));
+    }).pipe(Effect.scoped),
+  ),
+);
 
 const testDescriptor = {
   environmentId: "pair-test-environment",
@@ -400,11 +445,7 @@ describe("t3 pair", () => {
               ChildProcessSpawner.ChildProcessSpawner,
               ChildProcessSpawner.make(() => Effect.die("tailscale must not run")),
             ),
-            Effect.provide(
-              ConfigProvider.layer(
-                ConfigProvider.fromEnv({ env: { T3CODE_DEV_MANAGED_POLICY_PATH: policyPath } }),
-              ),
-            ),
+            Effect.provideService(LegacyPolicyPath, policyPath),
             Effect.flip,
           ),
         );
@@ -479,6 +520,7 @@ describe("t3 pair", () => {
         );
 
         assert.include(String(error), "No running T3 Code server found.");
+        assert.include(String(error), NodePath.join(worktree, ".t3", "userdata"));
         assert.notInclude(String(error), sharedHome);
         assert.deepEqual(NodeFS.readdirSync(NodePath.join(sharedHome, "userdata")), [
           "server-runtime.json",
@@ -726,42 +768,42 @@ describe("auth session revoke", () => {
   it.effect.each([
     {
       label: "goes through a running server, which closes open connections",
-      recorded: true,
+      recorded: "live",
       lockHeld: false,
       server: "answers",
       outcome: "revoked by server",
     },
     {
       label: "writes the database when no server runs",
-      recorded: false,
+      recorded: "none",
       lockHeld: false,
       server: "none",
       outcome: "revoked locally",
     },
     {
       label: "writes the database when the recorded server has stopped",
-      recorded: true,
+      recorded: "dead",
       lockHeld: false,
       server: "none",
       outcome: "revoked locally",
     },
     {
-      label: "changes nothing when a running server refuses the connection",
-      recorded: true,
+      label: "changes nothing when the connection is refused after runtime verification",
+      recorded: "live",
       lockHeld: true,
       server: "none",
       outcome: "RunningServerUnreachableError",
     },
     {
       label: "does not repeat a change locally when the server stops replying mid-request",
-      recorded: true,
+      recorded: "live",
       lockHeld: false,
       server: "hangs",
       outcome: "RunningServerNoReplyError",
     },
     {
       label: "does not repeat a change locally when the server answers with an error",
-      recorded: true,
+      recorded: "live",
       lockHeld: false,
       server: "fails",
       outcome: "HttpClientError",
@@ -776,18 +818,13 @@ describe("auth session revoke", () => {
             runCli(["auth", "session", "issue", "--base-dir", baseDir, "--json"]),
           ),
         ) as { readonly sessionId: string };
-        if (recorded) {
-          // A port just released has no listener, so connecting to it is refused.
-          const port = yield* (yield* NetService.NetService).reserveLoopbackPort("127.0.0.1");
+        if (recorded !== "none") {
           yield* persistServerRuntimeState({
             path: statePath,
-            // An owner id skips the legacy liveness probe, so only the lock decides.
             state: {
               ...baseState,
-              pid: process.pid,
-              ownerId: "test-owner",
-              port,
-              origin: `http://127.0.0.1:${port}`,
+              pid: recorded === "live" ? process.pid : 4_194_305,
+              ownerId: testB3Owner,
             },
           });
         }
@@ -799,7 +836,7 @@ describe("auth session revoke", () => {
 
         const requests: Array<{ readonly path: string; readonly body: unknown }> = [];
         const requestStarted = Promise.withResolvers<void>();
-        const fetch: typeof globalThis.fetch | undefined =
+        const fetch: typeof globalThis.fetch =
           server === "answers" || server === "fails"
             ? async (input, init) => {
                 requests.push({
@@ -817,7 +854,9 @@ describe("auth session revoke", () => {
                     init?.signal?.addEventListener("abort", () => reject(init.signal?.reason)),
                   );
                 }
-              : undefined;
+              : async () => {
+                  throw Object.assign(new Error("Connection refused"), { code: "ECONNREFUSED" });
+                };
         const revoke = runCli([
           "auth",
           "session",
@@ -826,11 +865,14 @@ describe("auth session revoke", () => {
           baseDir,
           issued.sessionId,
         ]);
-        const running = yield* (
-          fetch === undefined
-            ? revoke
-            : revoke.pipe(Effect.provideService(FetchHttpClient.Fetch, fetch))
-        ).pipe(Effect.exit, Effect.forkChild);
+        const running = yield* revoke.pipe(
+          Effect.provideService(
+            FetchHttpClient.Fetch,
+            withB3ProofFixture(fetch, { skipSession: server === "none" }),
+          ),
+          Effect.exit,
+          Effect.forkChild,
+        );
         if (server === "hangs") {
           yield* Effect.promise(() => requestStarted.promise);
           yield* TestClock.adjust("30 seconds");
@@ -845,7 +887,12 @@ describe("auth session revoke", () => {
         assert.deepEqual(
           requests,
           server === "answers" || server === "fails"
-            ? [{ path: "/api/auth/clients/revoke", body: { sessionId: issued.sessionId } }]
+            ? [
+                {
+                  path: `${B3_CLI_ROUTE_PREFIX}/api/auth/clients/revoke`,
+                  body: { sessionId: issued.sessionId },
+                },
+              ]
             : [],
         );
         if (outcome === "revoked by server" || outcome === "revoked locally") {

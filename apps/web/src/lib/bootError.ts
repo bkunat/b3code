@@ -210,7 +210,7 @@ export function showBootError(error: unknown) {
     element("summary", { textContent: "Diagnostics" }),
     element("p", {}, [
       "On the Mac running B3 Code, look for logs in ",
-      element("code", { textContent: "~/.t3/userdata/logs" }),
+      element("code", { textContent: "~/.b3code/userdata/logs" }),
       ". If you configured a different data directory, look in its logs folder.",
     ]),
     details,

@@ -33,32 +33,15 @@ If the mirror diverges, inspect the commits before changing either remote branch
 
 Use these boundaries in the UI, Electron IPC, server routes, CLI, and agent tools. A hidden switch alone leaves the capability reachable. Existing T3 settings and stored pairings must never turn a removed capability back on. Keep reading the installed [managed policy](../user/managed-policy.md) so existing restrictions continue to apply. The Mac package needs the web renderer. Upstream source that stays outside the shipped package can stay in Git to make merges easier. Retain the [MIT notice](../../LICENSE) and use the fork's own name and icon under the [branding policy](../../TRADEMARK.md).
 
-## Share the existing installation's data
+## Independent data and first launch
 
-B3 and official T3 use the same local projects, worktrees, threads, attachments and settings by default. Keep upstream's [server home resolution](../../apps/desktop/src/app/DesktopStatePaths.ts) and [Electron profile resolution](../../apps/desktop/src/app/DesktopUserData.ts). Packaged defaults are `~/.t3/userdata` (including `statev2.sqlite`) and `~/Library/Application Support/t3code-v2`. Preserve settings and records owned by upstream features even when B3 ignores them.
+Open B3 normally after installation. It creates its own server home at `~/.b3code`, its conversation database at `~/.b3code/userdata/statev2.sqlite`, and its Electron profile at `~/Library/Application Support/b3code-v2`. Official T3 can keep running. Each app owns its locks, projects, sessions, attachments, and worktrees. A B3 release that previously used shared storage left its history in T3’s data directory. Open official T3 to access that history.
 
-Use distinct bundle identities and install paths. Keep upstream's CLI launcher, service, URL registrations and update configuration owned by upstream. B3 should launch its matching bundled server and enforce the fork's restrictions. If T3 or a background service already owns the shared state, B3 should prompt for an orderly switch. Preserve upstream's [server ownership lock](../../apps/server/src/serverOwnership.ts) and ensure only one Electron process owns the shared Chromium profile. Never attach B3 to an unrestricted server to get around a lock.
+On the first packaged macOS launch, B3 copies compatible server, client, and window preferences, keybindings, and the selected published theme’s JSON. If a T3 preference file links to a JSON or JSONC dotfile outside both apps, B3 writes a regular file with its compatible values. It keeps any preference file that already exists in B3. Later edits stay with the app where you made them. Browser profiles, renderer-local themes, theme background images, credentials, and managed worktree locations stay with T3. An existing Claude or Codex CLI account can still be used. A B3-managed Codex installation needs its own sign-in.
 
-Verify compatibility with the specific official build before alternating between applications. Official T3 Code `0.1.13` (`bc0f04da94f6`) predates this branch. Its migration manifest ends at `119`. B3 adds migrations `120`–`126`, so the first B3 launch against shared data can advance the database beyond that official build's schema. Treat the first production switch from `0.1.13` as a data upgrade, and keep the pre-switch snapshot for rollback. Confirm bidirectional compatibility before using later official builds on the same state. [Migration manifest](../../apps/server/src/persistence/Migrations.ts)
+Add your repository folders to B3 to start new threads. Actions defined in a checkout are available when you add it. Actions saved only in T3’s project database stay with that project in T3.
 
-### First production switch
-
-1. Install the B3 bundle and complete the isolated test below. Finish active work, quit both desktop apps normally, and stop any background or standalone server that owns the shared T3 home. Check `t3 service status` if you use the upstream background service. Leave both data directories quiescent until the backup finishes. [Background service](../user/background-service.md)
-2. Copy the complete server data directory and the complete Chromium profile to a fresh private directory while both are closed. This captures SQLite sidecar files along with `statev2.sqlite`, settings, secrets, attachments, and Chromium storage. For the default data paths, run the following in Terminal and keep the resulting path. Adjust source paths if you use a custom home or profile.
-
-   ```sh
-   (
-     set -e
-     backup=$(mktemp -d "$HOME/.b3-before-switch.XXXXXXXX")
-     /usr/bin/ditto "$HOME/.t3/userdata" "$backup/userdata"
-     /usr/bin/ditto "$HOME/Library/Application Support/t3code-v2" "$backup/t3code-v2"
-     printf 'Pre-switch backup: %s\n' "$backup"
-   )
-   ```
-
-3. Open B3 normally and allow its bundled server to finish migrations. Confirm you can open your projects and threads. Keep repository and worktree files in place.
-4. For a normal switch back to official T3, let active turns and scheduled runs finish, quit B3, wait for its server to release the data, and open official T3 directly. Both apps use the same directories. An isolated round trip with official `0.1.13` confirmed that its renderer could read a new Codex reply appended by B3. Repeat that check when either version changes. Official `0.1.13` can show a B3-dispatched scheduled task as pending if B3 closed before recording its final outcome. B3 reconciles the latest pending attempt when reopened.
-5. If an older build cannot open the data, quit both apps and stop the owning server before restoring a backup. Move the current server data and Chromium profile aside first. Restore both from the same snapshot and retain the moved-aside directories for later history. [Upstream backup guidance](../user/thread-migration.md#keeping-a-recovery-copy)
+Set `B3CODE_HOME` to override B3’s server home and `B3CODE_ELECTRON_USER_DATA` to override the Chromium profile. When set, `T3CODE_HOME` identifies the official preference source. A test or custom B3 destination without an explicit source skips the import. B3’s local CLI and its desktop must agree on the B3 server home. Keep the B3 and T3 paths distinct on each Mac.
 
 ## Verify and install a local release
 
@@ -70,7 +53,7 @@ bash .agents/skills/build-release/install.sh
 
 The installer fetches `origin/b3-code`, builds in a clean detached worktree, and verifies the arm64 ZIP against the selected commit before replacing `~/Applications/B3 Code.app`. The packager applies ad-hoc signing, which requires no Apple Developer Program membership. If B3 is running, use the resume command printed by the installer after quitting B3 normally. The installer never opens B3 or starts, stops, or replaces official T3, its service, or its CLI shim. [Prerequisites](00_development.md#macos-dmg-prerequisites)
 
-Exercise the packaged app with disposable state. The example starts empty. For migration verification, populate `t3/userdata` and `chromium` from a quiescent backup before executing the app. Pass the same disposable Chromium path in the environment and Chromium command-line argument so the profile is selected from startup. The executable name comes from the installed bundle's Info.plist.
+Use a disposable B3 home and Chromium profile for packaged checks. To exercise the import, put synthetic T3 preferences in a third directory. For example:
 
 ```sh
 (
@@ -78,16 +61,14 @@ Exercise the packaged app with disposable state. The example starts empty. For m
   scratch=$(mktemp -d "${TMPDIR:-/tmp}/b3-smoke.XXXXXXXX")
   profile="$scratch/chromium"
   app="$HOME/Applications/B3 Code.app"
-  mkdir -p "$scratch/t3/userdata" "$profile"
-  executable=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleExecutable' "$app/Contents/Info.plist")
-  T3CODE_HOME="$scratch/t3" B3CODE_ELECTRON_USER_DATA="$profile" \
-    "$app/Contents/MacOS/$executable" --user-data-dir="$profile"
+  mkdir -p "$scratch/official/userdata" "$scratch/b3" "$profile"
+  printf '%s\n' '{"confirmThreadArchive":true}' > "$scratch/official/userdata/client-settings.json"
+  env -u ELECTRON_RUN_AS_NODE T3CODE_HOME="$scratch/official" B3CODE_HOME="$scratch/b3" \
+    B3CODE_ELECTRON_USER_DATA="$profile" "$app/Contents/MacOS/B3 Code" --user-data-dir="$profile"
 )
 ```
 
-Run official T3 comparisons under a disposable macOS account or VM. Official `0.1.13` selects its own profile and doesn't implement B3's profile override. Record the B3 commit, merged upstream commit and official version for each test you run.
-
-1. With official T3, create a project and thread with an attachment. Quit it, open B3, continue the thread and change a preference, quit, then reopen official T3. Check the edit, attachment and settings in both directions. Try opening the second app while the first owns the data. Confirm it does not start a second writer or adopt the other app's backend. Check provider credentials and macOS permission prompts under the new signing identity.
+1. Verify the imported preference in B3 and the absence of T3 projects and threads in the new database. Edit a B3 preference, change the source fixture, then relaunch B3 with the same directories. Check that each app retains its own setting, including while the other owns its database. Verify the effective database and Chromium paths in startup diagnostics.
 2. Run Claude and Codex locally. Verify GitHub PR access and Git-over-SSH in a test repository. Run a project build action and interact with a local iOS Simulator through the Device panel as both a user and an agent.
 3. Verify the server listens only on loopback, including with no policy file and with legacy sharing settings. Exercise disabled routes and tools and observe process traffic during startup and a local session. Account for expected provider and GitHub requests. Check that official release feeds, server self-update and recovery fallback paths cannot install upstream software over B3.
 

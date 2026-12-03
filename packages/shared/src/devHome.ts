@@ -1,9 +1,9 @@
-/** Worktrees use isolated .t3 state; ambient T3CODE_HOME could otherwise select the live userdata database. */
-
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Option from "effect/Option";
 import * as Path from "effect/Path";
+
+import { B3_HOME_NAME } from "./b3StoragePaths.ts";
 
 // Match worktrees/<name>; bare repos and GIT_COMMON_DIR need not use a directory named .git.
 const pointsAtLinkedWorktree = (gitFileContents: string, path: Path.Path): boolean => {
@@ -54,13 +54,22 @@ export const resolveGitWorktreePath = Effect.fn("devHome.resolveGitWorktreePath"
  * Deliberately does not require the directory to exist yet: falling back
  * because it is missing would send callers at the shared home.
  */
-export const resolveWorktreeT3Home = Effect.fn("devHome.resolveWorktreeT3Home")(function* (
+const resolveWorktreeHome = Effect.fnUntraced(function* (
   cwd: string,
+  homeName: string,
 ): Effect.fn.Return<string | undefined, never, FileSystem.FileSystem | Path.Path> {
   const worktreePath = yield* resolveGitWorktreePath(cwd);
   if (worktreePath === undefined) {
     return undefined;
   }
   const path = yield* Path.Path;
-  return path.join(worktreePath, ".t3");
+  return path.join(worktreePath, homeName);
 });
+
+export const resolveWorktreeT3Home = Effect.fn("devHome.resolveWorktreeT3Home")((cwd: string) =>
+  resolveWorktreeHome(cwd, ".t3"),
+);
+
+export const resolveWorktreeB3Home = Effect.fn("devHome.resolveWorktreeB3Home")((cwd: string) =>
+  resolveWorktreeHome(cwd, B3_HOME_NAME),
+);

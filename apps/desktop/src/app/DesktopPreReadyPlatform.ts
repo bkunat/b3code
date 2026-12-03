@@ -10,6 +10,7 @@ import * as Option from "effect/Option";
 
 import * as Electron from "electron";
 import * as HostProcess from "@t3tools/shared/HostProcess";
+import { assertB3StoragePaths } from "@t3tools/shared/b3StoragePaths";
 
 import * as DesktopEarlyElectronStartup from "./DesktopEarlyElectronStartup.ts";
 import { trimmedString } from "./DesktopConfig.ts";
@@ -67,8 +68,23 @@ const LinuxDesktopEntryConfig = Config.all({
 export const make = Effect.gen(function* () {
   const platform = yield* HostProcess.Platform;
   const homeDirectory = yield* HostProcess.HomeDirectory;
+  const officialHome = yield* trimmedString("T3CODE_HOME");
   const linuxDesktopEntryConfig = yield* LinuxDesktopEntryConfig;
   return yield* Effect.sync((): DesktopPreReadyElectronOptions["Service"] => {
+    if (platform === "darwin" && Electron.app.commandLine.hasSwitch("user-data-dir")) {
+      const commandLine = Electron.app.commandLine;
+      const profileSwitch = readCommandLineSwitchValue(commandLine, "user-data-dir");
+      if (profileSwitch !== null) {
+        assertB3StoragePaths(
+          [profileSwitch],
+          homeDirectory,
+          undefined,
+          Option.getOrUndefined(officialHome),
+        );
+      }
+      // DesktopProfile sets both Electron storage paths from the validated B3 configuration.
+      commandLine.removeSwitch("user-data-dir");
+    }
     const linuxPasswordStoreCommandLine =
       platform === "linux"
         ? readCommandLineSwitchValue(Electron.app.commandLine, "password-store")

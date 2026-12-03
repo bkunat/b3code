@@ -87,6 +87,75 @@ const liveProcess = Effect.acquireRelease(
 );
 
 it.layer(NodeServices.layer)("cli config resolution", (it) => {
+  it.effect.each(["web", "desktop"] as const)(
+    "uses B3's local diagnostic trace in %s mode",
+    (mode) =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const home = yield* fs.makeTempDirectoryScoped({ prefix: "b3-trace-home-" });
+        const baseDir = path.join(home, ".b3code");
+        const officialTraceDir = path.join(home, ".t3", "userdata", "logs");
+        const config = yield* resolveServerConfig(
+          { ...minimalDesktopFlags(baseDir), mode: Option.some(mode) },
+          Option.none(),
+        ).pipe(
+          Effect.provide(
+            Layer.mergeAll(
+              ConfigProvider.layer(
+                ConfigProvider.fromEnv({
+                  env: { T3CODE_TRACE_FILE: path.join(officialTraceDir, "server.trace.ndjson") },
+                }),
+              ),
+              NetService.layer,
+            ),
+          ),
+          Effect.provideService(HostProcess.HomeDirectory, home),
+        );
+
+        const b3TraceDir = path.join(baseDir, "userdata", "logs");
+        assert.equal(config.serverTracePath, path.join(b3TraceDir, "server.trace.ndjson"));
+        assert.isTrue(yield* fs.exists(b3TraceDir));
+        assert.isFalse(yield* fs.exists(officialTraceDir));
+      }).pipe(Effect.scoped),
+  );
+
+  it.effect("ignores ambient T3 storage and rejects a B3 destination alias to it", () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const home = yield* fs.makeTempDirectoryScoped({ prefix: "b3-isolated-home-" });
+      const officialHome = path.join(home, "official-custom");
+      const alias = path.join(home, "alias");
+      yield* fs.makeDirectory(officialHome);
+      yield* fs.symlink(officialHome, alias);
+      const resolve = (env: Record<string, string>, baseDir = Option.none<string>()) =>
+        resolveServerConfig({ ...minimalDesktopFlags(home), baseDir }, Option.none(), {
+          prepareDirectories: false,
+        }).pipe(
+          Effect.provide(
+            Layer.mergeAll(
+              ConfigProvider.layer(
+                ConfigProvider.fromEnv({ env: { T3CODE_HOME: officialHome, ...env } }),
+              ),
+              NetService.layer,
+            ),
+          ),
+          Effect.provideService(HostProcess.HomeDirectory, home),
+        );
+      assert.equal((yield* resolve({})).stateDir, path.join(home, ".b3code", "userdata"));
+      for (const [env, baseDir] of [
+        [{ B3CODE_HOME: alias }, Option.none()],
+        [{}, Option.some(alias)],
+        [{}, Option.some(path.join(home, ".T3", "nested"))],
+      ] as const) {
+        const error = yield* resolve(env, baseDir).pipe(Effect.flip);
+        assert.match(String(error), /overlaps official T3 Code storage/);
+      }
+      assert.isFalse(yield* fs.exists(path.join(officialHome, "userdata")));
+    }).pipe(Effect.scoped),
+  );
+
   const defaultObservabilityConfig = {
     traceMinLevel: "Info",
     traceTimingEnabled: true,
@@ -489,7 +558,7 @@ it.layer(NodeServices.layer)("cli config resolution", (it) => {
                 env: {
                   T3CODE_MODE: "web",
                   T3CODE_BOOTSTRAP_FD: String(fd),
-                  T3CODE_HOME: baseDir,
+                  B3CODE_HOME: baseDir,
                   T3CODE_NO_BROWSER: "true",
                   T3CODE_AUTO_BOOTSTRAP_PROJECT_FROM_CWD: "true",
                   T3CODE_LOG_WS_EVENTS: "true",

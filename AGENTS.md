@@ -1,6 +1,6 @@
 # T3 Code
 
-On `b3-code`, read the [B3 Code fork guide](docs/operations/b3-fork.md) before changing desktop capabilities, shared data, packaging, or syncing upstream. Use the [build-release skill](.agents/skills/build-release/SKILL.md) for local B3 installs and updates.
+On `b3-code`, read the [B3 Code fork guide](docs/operations/b3-fork.md) before changing desktop capabilities, data storage, packaging, or syncing upstream. Use the [build-release skill](.agents/skills/build-release/SKILL.md) for local B3 installs and updates.
 
 T3 Code is a minimal GUI for coding agents. A Node WebSocket server wraps provider CLIs and agents (Codex, Claude Code, Cursor, Grok, OpenCode, Antigravity, Kiro, Pi, Muse Code, fx) and serves web, desktop, and mobile clients.
 

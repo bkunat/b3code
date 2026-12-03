@@ -4,12 +4,17 @@ import type {
   DesktopRuntimeArch,
   DesktopRuntimeInfo,
 } from "@t3tools/contracts";
-import * as Config from "effect/Config";
+import {
+  assertB3StoragePaths,
+  b3ServerStoragePaths,
+  resolveHomeRelativePath,
+} from "@t3tools/shared/b3StoragePaths";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Path from "effect/Path";
+import * as Schema from "effect/Schema";
 
 import * as DesktopAppSettings from "../settings/DesktopAppSettings.ts";
 import * as DesktopConfig from "./DesktopConfig.ts";
@@ -44,6 +49,7 @@ export class DesktopEnvironment extends Context.Service<
     readonly homeDirectory: string;
     readonly appDataDirectory: string;
     readonly userDataDirectoryOverride?: string;
+    readonly officialPreferencesStateDir?: string;
     readonly baseDir: string;
     readonly stateDir: string;
     readonly desktopSettingsPath: string;
@@ -81,6 +87,15 @@ export class DesktopEnvironment extends Context.Service<
 >()("@t3tools/desktop/app/DesktopEnvironment") {}
 
 const APP_BASE_NAME = "B3 Code";
+
+class DesktopStoragePathError extends Schema.TaggedError<DesktopStoragePathError>()(
+  "DesktopStoragePathError",
+  { baseDir: Schema.String, cause: Schema.Defect() },
+) {
+  override get message() {
+    return `Could not use ${this.baseDir} as the B3 Code data directory.`;
+  }
+}
 
 function resolveDesktopAppStageLabel(input: {
   readonly isDevelopment: boolean;
@@ -135,9 +150,7 @@ function resolveDesktopRuntimeInfo(input: {
   };
 }
 
-const make = Effect.fn("desktop.environment.make")(function* (
-  input: MakeDesktopEnvironmentInput,
-): Effect.fn.Return<DesktopEnvironment["Service"], Config.ConfigError, Path.Path> {
+const make = Effect.fn("desktop.environment.make")(function* (input: MakeDesktopEnvironmentInput) {
   const path = yield* Path.Path;
   const config = yield* DesktopConfig.DesktopConfig;
   const homeDirectory = input.homeDirectory;
@@ -157,7 +170,7 @@ const make = Effect.fn("desktop.environment.make")(function* (
   const baseDir = resolveDesktopBaseDir({
     homeDirectory,
     joinPath: path.join,
-    t3Home: config.t3Home,
+    b3Home: config.b3Home,
   });
   const rootDir = path.resolve(input.dirname, "../../..");
   const appRoot = input.isPackaged ? input.appPath : rootDir;
@@ -174,8 +187,35 @@ const make = Effect.fn("desktop.environment.make")(function* (
     baseDir,
     isDevelopment,
     joinPath: path.join,
-    t3Home: config.t3Home,
+    b3Home: config.b3Home,
   });
+  yield* Effect.try({
+    try: () =>
+      assertB3StoragePaths(
+        [
+          ...b3ServerStoragePaths(baseDir, stateDir),
+          path.join(baseDir, "bin"),
+          ...Option.match(config.userDataDirectoryOverride, {
+            onNone: () => [],
+            onSome: (value) => [resolveHomeRelativePath(value, homeDirectory)],
+          }),
+        ],
+        homeDirectory,
+        appDataDirectory,
+        Option.getOrUndefined(config.officialT3Home),
+      ),
+    catch: (cause) => new DesktopStoragePathError({ baseDir, cause }),
+  });
+  const officialHome =
+    input.isPackaged && input.platform === "darwin"
+      ? Option.match(config.officialT3Home, {
+          onSome: (value) => resolveHomeRelativePath(value, homeDirectory),
+          onNone: () =>
+            Option.isNone(config.b3Home) && Option.isNone(config.userDataDirectoryOverride)
+              ? path.join(homeDirectory, ".t3")
+              : undefined,
+        })
+      : undefined;
   const linuxApplicationsDir = path.join(
     Option.getOrElse(config.xdgDataHome, () => path.join(homeDirectory, ".local", "share")),
     "applications",
@@ -197,6 +237,9 @@ const make = Effect.fn("desktop.environment.make")(function* (
     ...(Option.isNone(config.userDataDirectoryOverride)
       ? {}
       : { userDataDirectoryOverride: config.userDataDirectoryOverride.value }),
+    ...(officialHome === undefined
+      ? {}
+      : { officialPreferencesStateDir: path.join(officialHome, "userdata") }),
     baseDir,
     stateDir,
     desktopSettingsPath: path.join(stateDir, "desktop-settings.json"),

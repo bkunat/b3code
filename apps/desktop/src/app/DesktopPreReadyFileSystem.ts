@@ -1,9 +1,46 @@
 // @effect-diagnostics nodeBuiltinImport:off -- Set Electron profile paths and acquire its lock before Chromium opens storage.
 import * as NodeFS from "node:fs";
+import * as NodePath from "node:path";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as PlatformError from "effect/PlatformError";
+
+// These Chromium caches are rebuilt from the private profile. Their root still must be private.
+const cacheDirectories = new Set([
+  "Cache",
+  "Code Cache",
+  "GPUCache",
+  "DawnGraphiteCache",
+  "DawnWebGPUCache",
+  "GraphiteDawnCache",
+  "GPUPersistentCache",
+  "GrShaderCache",
+  "ShaderCache",
+]);
+const chromiumLockLinks = new Set(["SingletonLock", "SingletonCookie", "SingletonSocket"]);
+
+export function assertPrivateChromiumStores(directory: string, isProfileRoot = true): void {
+  let entries: NodeFS.Dirent[];
+  try {
+    entries = NodeFS.readdirSync(directory, { withFileTypes: true });
+  } catch (error) {
+    if (error instanceof Error && "code" in error && error.code === "ENOENT") return;
+    throw error;
+  }
+  for (const entry of entries) {
+    const location = NodePath.join(directory, entry.name);
+    if (isProfileRoot && chromiumLockLinks.has(entry.name)) continue;
+    if (
+      entry.isSymbolicLink() ||
+      (entry.isFile() && (NodeFS.statSync(location, { throwIfNoEntry: false })?.nlink ?? 0) > 1)
+    ) {
+      throw new Error(`B3 Code needs a private Chromium store at ${location}.`);
+    }
+    if (!entry.isDirectory()) continue;
+    if (!cacheDirectories.has(entry.name)) assertPrivateChromiumStores(location, false);
+  }
+}
 
 const systemErrorTag = (cause: unknown): PlatformError.SystemErrorTag => {
   switch ((cause as NodeJS.ErrnoException | undefined)?.code) {
