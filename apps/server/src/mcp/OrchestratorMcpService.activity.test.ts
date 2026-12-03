@@ -1317,10 +1317,11 @@ it("readThread and sendToThread reach threads in other projects", async () => {
             Effect.succeed({
               tasks: [
                 {
-                  id: "task-foreign",
+                  id: ScheduledTaskId.make("task-foreign"),
                   projectId: foreignProjectId,
                   runtimeMode: "approval-required",
                   interactionMode: "default",
+                  schedule: { type: "interval", everyMs: 3_600_000 },
                 } as never,
               ],
             }),

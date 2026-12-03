@@ -157,22 +157,76 @@ const VALUE_FLAGS: ReadonlyArray<string> = [
   "--wait",
 ];
 
-// Help gets no bound flags (agent-device reads --config even for help); only args before `--` are flags.
-// agent-device 0.21.31 refuses some bound flags per command; connect/disconnect/auth/daemon would
-// replace T3's connection; device status reads this machine's claims. It reports a sandboxed shell and a
-// dropped tunnel alike, so check first, at --daemon-base-url if given, as agent-device prefers it.
-const launcherSource = (node: string, entryPath: string, boundArgs: ReadonlyArray<string>) =>
+const agentDeviceEnvPrefix = /^AGENT_DEVICE_/i;
+
+export const localAgentDeviceEnvironment = (environment: NodeJS.ProcessEnv) =>
+  Object.fromEntries(
+    Object.entries(environment).filter(([name]) => !agentDeviceEnvPrefix.test(name)),
+  );
+
+/** An explicit config prevents agent-device from searching the user's home and project. */
+export const writeLocalAgentDeviceDefaults = Effect.fn("AgentDeviceShim.writeLocalDefaults")(
+  function* (directory: string) {
+    const fs = yield* FileSystem.FileSystem;
+    const path = yield* Path.Path;
+    const config = path.join(directory, "b3-agent-device-defaults.json");
+    yield* fs.makeDirectory(directory, { recursive: true });
+    yield* fs.writeFileString(config, "{}");
+    return config;
+  },
+);
+
+const CONNECTION_FLAGS = [
+  "--daemon-auth-token",
+  "--daemon-base-url",
+  "--daemon-server-mode",
+  "--daemon-transport",
+  "--lease-backend",
+  "--lease-id",
+  "--provider",
+  "--remote-config",
+  "--run-id",
+  "--session-isolation",
+  "--session-lock",
+  "--state-dir",
+  "--tenant",
+];
+
+const DEVICE_TARGET_FLAGS = [
+  "--android-device-allowlist",
+  "--device",
+  "--ios-simulator-device-set",
+  "--platform",
+  "--serial",
+  "--target",
+  "--udid",
+];
+const launcherSource = (
+  node: string,
+  entryPath: string,
+  boundArgs: ReadonlyArray<string>,
+  defaultsPath: string,
+) =>
   `import { spawn } from "node:child_process";
 import { existsSync, readFileSync } from "node:fs";
 import { connect } from "node:net";
 const entry = ${JSON.stringify(entryPath)};
 const bound = ${JSON.stringify(boundArgs)};
 const refused = new Map([["cdp", ["--platform", "--udid", "--config", "--session"]], ["connection", ["--platform", "--udid"]]]);
-const managed = ["connect", "disconnect", "auth", "daemon"];
+const managed = ["connect", "disconnect", "auth", "daemon", "plugins"];
 const args = process.argv.slice(2);
 const end = args.indexOf("--");
 const options = end < 0 ? args : args.slice(0, end);
 const valued = new Set(${JSON.stringify(VALUE_FLAGS)});
+const connectionFlags = new Set(${JSON.stringify(CONNECTION_FLAGS)});
+const boundFlags = new Set(${JSON.stringify(["--config", "--session", ...DEVICE_TARGET_FLAGS])});
+const override = options.map(arg => arg.split("=", 1)[0]).find(flag =>
+  connectionFlags.has(flag) || flag.startsWith("--provider-") || flag.startsWith("--aws-") ||
+  (bound.length > 0 && boundFlags.has(flag)));
+if (override) {
+  console.error("B3 Code manages this command's local device connection. Remove " + override + " and use the command from device_open.");
+  process.exit(1);
+}
 let name = "";
 for (let index = 0; index < args.length; index++) {
   const arg = args[index];
@@ -190,7 +244,7 @@ if (!informational && name === "device") {
   process.exit(1);
 }
 const skip = refused.get(name) ?? [];
-if (!informational) for (let index = 0; index + 1 < bound.length; index += 2) if (!skip.includes(bound[index]) && !options.some(arg => arg === bound[index] || arg.startsWith(bound[index] + "="))) options.push(bound[index], bound[index + 1]);
+if (!informational) for (let index = 0; index + 1 < bound.length; index += 2) if (!skip.includes(bound[index])) options.push(bound[index], bound[index + 1]);
 const command = end < 0 ? options : [...options, ...args.slice(end)];
 const hasValue = flag => { const index = options.indexOf(flag); return options.some(arg => arg.startsWith(flag + "=") && arg.length > flag.length + 1) || (index >= 0 && !!options[index + 1] && !options[index + 1].startsWith("--")); };
 if (!informational && !skip.includes("--session") && !(hasValue("--config") && hasValue("--session"))) {
@@ -202,8 +256,22 @@ if (!existsSync(entry)) {
   process.exit(1);
 }
 const valueOf = flag => { const inline = options.find(arg => arg.startsWith(flag + "=")); if (inline) return inline.slice(flag.length + 1); const index = options.indexOf(flag); return index >= 0 ? options[index + 1] : undefined; };
-const endpoint = () => { try { const url = new URL(valueOf("--daemon-base-url") ?? JSON.parse(readFileSync(valueOf("--config"), "utf8")).daemonBaseUrl); return ["127.0.0.1", "localhost", "[::1]"].includes(url.hostname) && url.port ? url : undefined; } catch { return undefined; } };
-const local = informational || refused.has(name) ? undefined : endpoint();
+const endpoint = () => {
+  try {
+    const config = JSON.parse(readFileSync(valueOf("--config"), "utf8"));
+    if (!config.daemonAuthToken || typeof config.daemonAuthToken !== "string" ||
+      Object.keys(config).some(key => !["daemonBaseUrl", "daemonAuthToken"].includes(key))) return;
+    const url = new URL(config.daemonBaseUrl);
+    if (url.protocol === "http:" && ["127.0.0.1", "[::1]"].includes(url.hostname) &&
+      url.port && url.pathname === "/" && !url.username && !url.password && !url.search && !url.hash) return url;
+  } catch {}
+};
+const needsEndpoint = !informational && name !== "cdp";
+const local = needsEndpoint ? endpoint() : undefined;
+if (needsEndpoint && !local) {
+  console.error("This command requires B3 Code's local device connection. Call device_open again.");
+  process.exit(1);
+}
 if (local) {
   const failure = await new Promise(resolve => {
     const socket = connect({ host: local.hostname.replace(/^\\[|\\]$/g, ""), port: Number(local.port) });
@@ -220,10 +288,11 @@ if (local) {
     process.exit(1);
   }
 }
-const env = { ...process.env, ELECTRON_RUN_AS_NODE: "1" };
-delete env.AGENT_DEVICE_DAEMON_BASE_URL;
-delete env.AGENT_DEVICE_DAEMON_AUTH_TOKEN;
-delete env.AGENT_DEVICE_CONFIG;
+const env = Object.fromEntries(Object.entries(process.env).filter(([name]) => !${agentDeviceEnvPrefix}.test(name)));
+env.ELECTRON_RUN_AS_NODE = "1";
+env.AGENT_DEVICE_CONFIG = ${JSON.stringify(defaultsPath)};
+env.AGENT_DEVICE_NO_UPDATE_NOTIFIER = "1";
+if (bound.length > 0) env.AGENT_DEVICE_SESSION_LOCK = "reject";
 const child = spawn(${JSON.stringify(node)}, [entry, ...command], { stdio: "inherit", env });
 child.on("error", error => { console.error(error.message); process.exitCode = 1; });
 child.on("exit", code => { process.exitCode = code ?? 1; });
@@ -239,9 +308,12 @@ const writeLauncher = Effect.fn("AgentDeviceShim.writeLauncher")(function* (inpu
   const path = yield* Path.Path;
   const platform = yield* HostProcess.Platform;
   const node = yield* resolveNodeExecutable("Device automation");
-  yield* fs.makeDirectory(input.dir, { recursive: true });
+  const defaultsPath = yield* writeLocalAgentDeviceDefaults(input.dir);
   const launcherPath = path.join(input.dir, "agent-device-launcher.mjs");
-  yield* fs.writeFileString(launcherPath, launcherSource(node, input.entryPath, input.boundArgs));
+  yield* fs.writeFileString(
+    launcherPath,
+    launcherSource(node, input.entryPath, input.boundArgs, defaultsPath),
+  );
   if (platform === "win32") {
     const script = `@echo off\r\nsetlocal EnableExtensions DisableDelayedExpansion\r\nif not exist "${node}" (echo ${STALE_RUNTIME} 1>&2 & exit /b 1)\r\nset "ELECTRON_RUN_AS_NODE=1"\r\n"${node}" "${launcherPath}" %*\r\n`;
     const scriptPath = path.join(input.dir, "agent-device.cmd");

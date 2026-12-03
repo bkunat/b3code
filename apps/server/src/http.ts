@@ -1,3 +1,13 @@
+import * as Duration from "effect/Duration";
+import * as Headers from "effect/http/Headers";
+import {
+  B3_CLI_MCP_SESSION_TTL,
+  B3_CLI_ROUTE_PREFIX,
+  B3_CLI_SESSION_PATH,
+  decodeB3CliGrant,
+  makeB3CliAuthorization,
+} from "./b3RuntimeIdentity.ts";
+import { isLocalLoopbackHost } from "@t3tools/shared/hostClassification";
 import * as Mime from "effect/http/Mime";
 import {
   AuthOrchestrationOperateScope,
@@ -55,6 +65,7 @@ import {
 } from "./assets/AttachmentUpload.ts";
 import * as BrowserTraceCollector from "./observability/BrowserTraceCollector.ts";
 import * as EnvironmentAuth from "./auth/EnvironmentAuth.ts";
+import * as SessionStore from "./auth/SessionStore.ts";
 import { traceRelayRequest } from "./cloud/traceRelayRequest.ts";
 import {
   annotateEnvironmentRequest,
@@ -311,6 +322,131 @@ function withVaryOrigin(
     existing ? `${existing}, Origin` : "Origin",
   );
 }
+
+export function isLocalRequestAuthority(headers: Readonly<Record<string, string | undefined>>) {
+  const host = headers.host;
+  if (host === undefined || !/^(?:[a-z.0-9]+|\[::1\])(?::[0-9]+)?$/i.test(host)) return false;
+  if (
+    headers.forwarded !== undefined ||
+    headers["x-forwarded-host"] !== undefined ||
+    headers["x-forwarded-for"] !== undefined ||
+    headers["x-forwarded-proto"] !== undefined
+  )
+    return false;
+  try {
+    return isLocalLoopbackHost(new URL(`http://${host}`).hostname);
+  } catch {
+    return false;
+  }
+}
+
+const removedAuthRoute = /^\/api\/auth\/(?:connect-devices(?:\/|$)|pairing-)/i;
+
+function isRemovedAuthRoute(pathname: string) {
+  if (removedAuthRoute.test(pathname)) return true;
+  try {
+    return removedAuthRoute.test(decodeURIComponent(pathname));
+  } catch {
+    return false;
+  }
+}
+
+export const layerB3RequestRestrictions = HttpRouter.middleware(
+  (httpEffect) =>
+    Effect.flatMap(HttpServerRequest.HttpServerRequest, (request) => {
+      if (!isLocalRequestAuthority(request.headers)) {
+        return Effect.succeed(HttpServerResponse.empty({ status: 403 }));
+      }
+      const url = requestUrl(request);
+      return Option.isSome(url) && isRemovedAuthRoute(url.value.pathname)
+        ? Effect.succeed(HttpServerResponse.empty({ status: 404 }))
+        : httpEffect;
+    }),
+  { global: true },
+);
+
+export const layerB3CliRouting = (ownerId: string) =>
+  HttpRouter.middleware(
+    Effect.map(
+      makeB3CliAuthorization(ownerId),
+      (authorization) => (httpEffect) =>
+        Effect.gen(function* () {
+          const request = yield* HttpServerRequest.HttpServerRequest;
+          const prefix = B3_CLI_ROUTE_PREFIX + "/";
+          if (!request.url.startsWith(prefix)) return yield* httpEffect;
+          if (!isLocalRequestAuthority(request.headers)) {
+            return HttpServerResponse.empty({ status: 403 });
+          }
+          if (request.url === B3_CLI_SESSION_PATH) return yield* httpEffect;
+          const path = request.url.slice(B3_CLI_ROUTE_PREFIX.length);
+          if (isRemovedAuthRoute(path.split("?", 1)[0] ?? "")) {
+            return HttpServerResponse.empty({ status: 404 });
+          }
+          const token = yield* authorization.open(request.headers.authorization);
+          if (Option.isNone(token)) return HttpServerResponse.empty({ status: 401 });
+          return yield* httpEffect.pipe(
+            Effect.provideService(
+              HttpServerRequest.HttpServerRequest,
+              request.modify({
+                url: path,
+                headers: Headers.set(request.headers, "authorization", `Bearer ${token.value}`),
+              }),
+            ),
+          );
+        }),
+    ),
+    { global: true },
+  );
+
+export const layerB3CliSessions = (ownerId: string) =>
+  Layer.unwrap(
+    Effect.map(makeB3CliAuthorization(ownerId), (authorization) =>
+      Layer.merge(
+        HttpRouter.add("POST", B3_CLI_SESSION_PATH, (request) =>
+          Effect.gen(function* () {
+            const opened = yield* authorization.open(request.headers.authorization, "issue");
+            if (Option.isNone(opened)) return HttpServerResponse.empty({ status: 401 });
+            const grant = decodeB3CliGrant(opened.value);
+            if (Option.isNone(grant)) return HttpServerResponse.empty({ status: 400 });
+            const auth = yield* EnvironmentAuth.EnvironmentAuth;
+            const session =
+              grant.value.kind === "environment"
+                ? yield* auth.issueSession({
+                    scopes: grant.value.scopes,
+                    subject: "cli",
+                    label: "B3 CLI",
+                    ttl: Duration.minutes(2),
+                  })
+                : yield* auth.issueMcpClientSession({
+                    label: grant.value.label,
+                    access: "full-access",
+                    peerLink: false,
+                    client: { deviceType: "bot" },
+                    ttl: B3_CLI_MCP_SESSION_TTL,
+                  });
+            return HttpServerResponse.text(yield* authorization.seal(session.token), {
+              headers: { "cache-control": "no-store" },
+            });
+          }).pipe(Effect.orElseSucceed(() => HttpServerResponse.empty({ status: 500 }))),
+        ),
+        HttpRouter.add("DELETE", B3_CLI_SESSION_PATH, (request) =>
+          Effect.gen(function* () {
+            const token = yield* authorization.open(request.headers.authorization);
+            if (Option.isNone(token)) return HttpServerResponse.empty({ status: 401 });
+            const sessions = yield* SessionStore.SessionStore;
+            const auth = yield* EnvironmentAuth.EnvironmentAuth;
+            const session = yield* sessions
+              .verify(token.value)
+              .pipe(
+                Effect.catchIf(SessionStore.isSessionCredentialInvalidError, () => Effect.void),
+              );
+            if (session !== undefined) yield* auth.revokeSession(session.sessionId);
+            return HttpServerResponse.empty({ status: 204 });
+          }).pipe(Effect.orElseSucceed(() => HttpServerResponse.empty({ status: 500 }))),
+        ),
+      ),
+    ),
+  );
 
 export const layerBrowserApiCors = Layer.unwrap(
   Effect.gen(function* () {
@@ -696,7 +832,7 @@ const handleStaticAndDevRequest = Effect.fn("handleStaticAndDevRequest")(
     }
 
     const config = yield* ServerConfig.ServerConfig;
-    if (config.devUrl && isDevProxiedPath(url.value.pathname)) {
+    if (isDevProxiedPath(url.value.pathname)) {
       return HttpServerResponse.text("Not Found", { status: 404 });
     }
 
@@ -709,8 +845,7 @@ const handleStaticAndDevRequest = Effect.fn("handleStaticAndDevRequest")(
     const staticDir =
       config.staticDir ?? (config.devUrl ? yield* ServerConfig.resolveStaticDir() : undefined);
     if (!staticDir && config.devUrl) {
-      // `vp run dev --share --built` prints the pairing URL before its first
-      // web build lands in apps/web/dist. Reload until it does.
+      // The first web build may still be in progress.
       return HttpServerResponse.text(
         '<!doctype html><meta http-equiv="refresh" content="2"><p>Waiting for the first web build. This page reloads by itself.</p>',
         { status: 503, contentType: "text/html", headers: { "Retry-After": "2" } },

@@ -438,37 +438,25 @@ const linkedProbeServer = McpHttpServer.toolkitRegistration(
 );
 
 it.effect.each([
-  ["reads", supervised, { environmentId: box }, "reads in environment-box"],
+  ["reads", supervised, { environmentId: box }, "capability_denied"],
   ["reads", supervised, { environmentId: here }, "here"],
   ["reads", supervised, {}, "here"],
 
-  // The caller is checked here before anything goes.
   ["writes", readOnlyClient, { environmentId: box }, "capability_denied"],
-  ["writes", ended, { environmentId: box }, "parent_not_active"],
-  ["writes", supervised, { environmentId: box }, "writes in environment-box"],
+  ["writes", ended, { environmentId: box }, "capability_denied"],
+  ["writes", supervised, { environmentId: box }, "capability_denied"],
   ["writes_with_capability", readOnlyClient, { environmentId: box }, "capability_denied"],
-  [
-    "starts_threads",
-    plan,
-    { environmentId: box, interactionMode: "default" },
-    "interaction_mode_escalation_denied",
-  ],
-  ["starts_threads", plan, { environmentId: box }, "starts_threads in environment-box"],
+  ["starts_threads", plan, { environmentId: box, interactionMode: "default" }, "capability_denied"],
+  ["starts_threads", plan, { environmentId: box }, "capability_denied"],
   ["writes_environment", supervised, { environmentId: box }, "capability_denied"],
-  [
-    "writes_environment",
-    fullAccess,
-    { environmentId: box },
-    "writes_environment in environment-box",
-  ],
+  ["writes_environment", fullAccess, { environmentId: box }, "capability_denied"],
   ["writes_environment", fullAccess, { environmentId: here }, "here"],
 
-  // A thread id names a thread where the call runs, and is checked there.
   [
     "writes_threads",
     supervised,
     { environmentId: box, threadId: fullAccessThreadId },
-    "writes_threads in environment-box",
+    "capability_denied",
   ],
   [
     "writes_threads",

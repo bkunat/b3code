@@ -72,6 +72,56 @@ const layerServerSettings = (policy?: ManagedPolicyDocument) =>
     ),
   );
 
+it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("B3 settings", (it) => {
+  it.effect("keeps excluded legacy preferences on disk during ordinary writes", () =>
+    Effect.gen(function* () {
+      const { settingsPath } = yield* ServerConfig.ServerConfig;
+      const fs = yield* FileSystem.FileSystem;
+      const settings = yield* ServerSettingsModule.ServerSettingsService;
+      const excluded = {
+        guestSharingEnabled: true,
+        linkedEnvironmentsEnabled: true,
+        enablePreviewTunnel: true,
+        observability: { otlpTracesUrl: "https://collector.invalid" },
+      };
+      yield* fs.writeFileString(settingsPath, JSON.stringify(excluded));
+      yield* settings.start;
+
+      const current = yield* settings.getSettings;
+      assert.isFalse(current.guestSharingEnabled);
+      assert.isFalse(current.linkedEnvironmentsEnabled);
+      assert.isFalse(current.enablePreviewTunnel);
+      assert.deepEqual(current.observability, DEFAULT_SERVER_SETTINGS.observability);
+      const denied = yield* settings
+        .updateSettings({ guestSharingEnabled: true })
+        .pipe(Effect.flip);
+      assert.equal(denied.operation, "write-managed-setting");
+
+      const updated = yield* settings.updateSettings({ usageHistoryRetentionDays: 14 });
+      assert.equal(updated.usageHistoryRetentionDays, 14);
+      const persisted = JSON.parse(yield* fs.readFileString(settingsPath));
+      assert.include(persisted, { ...excluded, observability: persisted.observability });
+      assert.deepEqual(persisted.observability, excluded.observability);
+    }).pipe(
+      Effect.provide(
+        ServerSettingsModule.layer.pipe(
+          Layer.provide(ServerSecretStore.layer),
+          Layer.provide(
+            Layer.effect(
+              ManagedPolicy.ManagedPolicy,
+              ManagedPolicy.fromDocument("/test/no-policy.json", undefined).pipe(
+                Effect.map(ManagedPolicy.restrictToB3),
+              ),
+            ),
+          ),
+          Layer.provide(SqlitePersistence.layerMemory),
+          Layer.provideMerge(ServerConfig.layerTest(process.cwd(), { prefix: "b3-settings-" })),
+        ),
+      ),
+    ),
+  );
+});
+
 const layerServerSettingsWithSecrets = () =>
   ServerSettingsModule.layer.pipe(
     Layer.provideMerge(ServerSecretStore.layer),
@@ -4140,8 +4190,7 @@ it.effect("publishes edits made before the restored settings watch is registered
                       Stream.concat(Stream.never),
                     );
                   }
-                  if (directory !== active) return fs.watch(directory, options);
-                  if (yield* Deferred.isDone(replaced)) {
+                  if (directory === active && (yield* Deferred.isDone(replaced))) {
                     yield* Deferred.succeed(registering, undefined);
                     yield* Deferred.await(allowRegistration);
                   }
@@ -4178,8 +4227,11 @@ it.effect("publishes edits made before the restored settings watch is registered
       );
       yield* TestClock.adjust("1 second");
 
-      const published = yield* changes.pipe(Stream.runHead);
-      assert.equal(Option.getOrThrow(published).responseStreamingMode, "paragraph");
+      const published = yield* changes.pipe(
+        Stream.filter((settings) => settings.responseStreamingMode === "paragraph"),
+        Stream.runHead,
+      );
+      assert.isTrue(Option.isSome(published));
     }).pipe(Effect.provide(settingsLayer));
   }).pipe(Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
 );

@@ -19,12 +19,24 @@ import { m, type MessageResolver } from "~/i18n/messages";
 
 const platformName = (platform: DevicePlatform) => (platform === "ios" ? "iOS" : "Android");
 
-const deviceHubDescription = msg(
-  "Enable this environment to open simulators and emulators, whether they run here or on a remote device host.",
-);
+const deviceHubDescription = msg("Open simulators and emulators on this Mac.");
 const agentDeviceDescription = msg(
-  "Allow new agent sessions in this environment to start and control local and remote devices, with required tools set up automatically.",
+  "Allow new agent sessions to start and control devices on this Mac. B3 Code sets up the required tools automatically.",
 );
+
+export function localDeviceState(state: DeviceServiceState): DeviceServiceState {
+  const hosts = state.hosts.filter((host) => host.kind === "local");
+  const hostIds = new Set(hosts.map((host) => host.id));
+  return {
+    ...state,
+    hosts,
+    hostStatuses: Object.fromEntries(
+      Object.entries(state.hostStatuses).filter(([hostId]) => hostIds.has(hostId)),
+    ),
+    devices: state.devices.filter((device) => hostIds.has(device.hostId)),
+    sessions: state.sessions.filter((session) => hostIds.has(session.hostId)),
+  };
+}
 
 /** Platforms whose latest listing on a ready host may be missing devices. */
 export const incompleteListings = (

@@ -1,9 +1,11 @@
+import { b3ProofFixture, testB3Owner } from "./testUtils/b3RuntimeProof.ts";
 // @effect-diagnostics nodeBuiltinImport:off -- Exercises the CLI's real stdout and stderr through a subprocess and an HTTP fixture.
 import * as NodeHttp from "node:http";
 import * as NodeURL from "node:url";
 
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, it } from "@effect/vitest";
+import { makeCli } from "./binCli.ts";
 import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
@@ -16,6 +18,28 @@ import {
   makePersistedServerRuntimeState,
   persistServerRuntimeState,
 } from "./serverRuntimeState.ts";
+
+it("omits remote access, installation, update, feedback and upstream triage commands", () => {
+  const names = makeCli().subcommands.flatMap(({ commands }) => commands.map(({ name }) => name));
+  for (const name of [
+    "connect",
+    "environment",
+    "pair",
+    "up",
+    "service",
+    "install",
+    "update",
+    "feedback",
+    "triage",
+    "__service-launcher",
+    "__ssh-helper",
+  ]) {
+    assert.notInclude(names, name);
+  }
+  for (const name of ["serve", "project", "thread", "workflow", "policy", "trace"]) {
+    assert.include(names, name);
+  }
+});
 
 it.live("keeps migration warnings out of JSON thread output", () =>
   Effect.gen(function* () {
@@ -36,6 +60,14 @@ it.live("keeps migration warnings out of JSON thread output", () =>
     const server = yield* Effect.acquireRelease(
       Effect.promise(async () => {
         const server = NodeHttp.createServer(async (request, response) => {
+          const proof = await b3ProofFixture(new URL(request.url ?? "/", "http://localhost"), {
+            method: request.method ?? "GET",
+            headers: { authorization: request.headers.authorization ?? "" },
+          });
+          if (proof !== undefined) {
+            response.writeHead(proof.status).end(await proof.text());
+            return;
+          }
           let body = "";
           for await (const chunk of request) body += String(chunk);
           if (request.method === "DELETE") {
@@ -85,10 +117,13 @@ it.live("keeps migration warnings out of JSON thread output", () =>
     assert(address !== null && typeof address !== "string");
     yield* persistServerRuntimeState({
       path: `${stateDir}/server-runtime.json`,
-      state: yield* makePersistedServerRuntimeState({
-        config: { host: "127.0.0.1", devUrl: undefined },
-        port: address.port,
-      }),
+      state: {
+        ...(yield* makePersistedServerRuntimeState({
+          config: { host: "127.0.0.1", devUrl: undefined },
+          port: address.port,
+        })),
+        ownerId: testB3Owner,
+      },
     });
 
     const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;

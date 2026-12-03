@@ -1,0 +1,2 @@
+B3 Code is an unofficial fork of T3 Code.
+It is distributed under the MIT License. See LICENSE for the upstream copyright and license notice.

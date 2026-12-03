@@ -64,7 +64,7 @@ export async function openTerminalLinkInPreview<E>(
       url: input.url,
       viewport: defaults.viewport,
       profileId: defaults.profileId,
-      ...(runtime === undefined
+      ...(runtime !== "server"
         ? {}
         : { runtime, zoomFactor: defaults.zoomFactor, colorScheme: defaults.appearance }),
     },

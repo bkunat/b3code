@@ -25,31 +25,28 @@ describe("environmentBootstrap", () => {
     vi.unstubAllGlobals();
   });
 
-  it("uses https descriptor urls when the primary environment uses wss", () => {
-    vi.stubEnv("VITE_HTTP_URL", "https://remote.example.com");
-    vi.stubEnv("VITE_WS_URL", "wss://remote.example.com");
-
-    expect(resolvePrimaryEnvironmentHttpUrl("/.well-known/t3/environment")).toBe(
-      "https://remote.example.com/.well-known/t3/environment",
-    );
-  });
-
-  it("keeps an uppercase wss scheme secure when deriving the http url", () => {
-    vi.stubEnv("VITE_WS_URL", "WSS://remote.example.com");
-
+  it.each([
+    ["VITE_HTTP_URL", "https://remote.example.com"],
+    ["VITE_WS_URL", "WSS://remote.example.com"],
+  ])("ignores a legacy %s override", (key, value) => {
+    vi.stubEnv(key, value);
     expect(readPrimaryEnvironmentTarget()?.target).toEqual({
-      httpBaseUrl: "https://remote.example.com/",
-      wsBaseUrl: "wss://remote.example.com/",
+      httpBaseUrl: "http://localhost/",
+      wsBaseUrl: "ws://localhost/",
     });
   });
 
-  it("keeps an uppercase https scheme secure when deriving the websocket url", () => {
-    vi.stubEnv("VITE_HTTP_URL", "HTTPS://remote.example.com");
+  it("rejects a remote page origin", () => {
+    installTestBrowser("https://remote.example.com");
+    expect(() => readPrimaryEnvironmentTarget()).toThrow("Could not parse");
+  });
 
-    expect(readPrimaryEnvironmentTarget()?.target).toEqual({
-      httpBaseUrl: "https://remote.example.com/",
-      wsBaseUrl: "wss://remote.example.com/",
+  it("does not adopt the page origin when Electron has no bundled backend", () => {
+    vi.stubGlobal("window", {
+      location: new URL("http://localhost:3773"),
+      desktopBridge: { getLocalEnvironmentBootstraps: () => [] },
     });
+    expect(() => readPrimaryEnvironmentTarget()).toThrow("Desktop bootstrap is missing");
   });
 
   it("uses the vite proxy for desktop-managed loopback descriptor requests during local dev", () => {

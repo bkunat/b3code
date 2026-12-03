@@ -1673,7 +1673,14 @@ it.effect(
         yield* manager.detach({ providerSessionId, threadId: threadA });
         yield* Ref.set(holdProjectRead, true);
         const startingA = yield* startTurn(threadA).pipe(Effect.forkChild);
-        yield* Deferred.await(projectReadHeld);
+        yield* Effect.raceFirst(
+          Deferred.await(projectReadHeld),
+          Fiber.await(startingA).pipe(
+            Effect.andThen(
+              Effect.die(new Error("The turn ended before reading project device access.")),
+            ),
+          ),
+        );
         yield* Fiber.interrupt(startingA);
 
         yield* TestClock.adjust("2 seconds");
@@ -1687,7 +1694,8 @@ it.effect(
             idleTimeoutMs: 1000,
             projectServiceLayer,
             serverSettingsLayer: ServerSettings.layerTest({
-              projectSettingsOverrides: { [projectId]: { enableAgentBrowserAccess: true } },
+              enableDeviceSupport: true,
+              projectSettingsOverrides: { [projectId]: { enableAgentDeviceAccess: true } },
             }),
           }),
         ),
@@ -2899,7 +2907,7 @@ it.effect(
         assert.equal(resolved?.thread.threadId, threadId);
         assert.deepEqual(
           resolved?.capabilities,
-          new Set(["preview", "orchestration", "worktree", "pull-requests", "issues"]),
+          new Set(["orchestration", "worktree", "pull-requests", "issues"]),
         );
 
         assert.isFalse(yield* captured!.hasPendingWake!);
@@ -3032,15 +3040,17 @@ it.effect(
     }),
 );
 
-it.effect("ProviderSessionManagerV2 honors a project browser-access opt-out", () =>
-  Effect.gen(function* () {
-    const captured = yield* runBrowserAccessScenario({
-      enableAgentBrowserAccess: true,
-      projectOverride: false,
-    });
-    assert.isDefined(captured);
-    assert.equal(captured?.browserToolsAvailable, false);
-  }),
+it.effect(
+  "ProviderSessionManagerV2 withholds browser access even with a saved project opt-in",
+  () =>
+    Effect.gen(function* () {
+      const captured = yield* runBrowserAccessScenario({
+        enableAgentBrowserAccess: true,
+        projectOverride: true,
+      });
+      assert.isDefined(captured);
+      assert.equal(captured?.browserToolsAvailable, false);
+    }),
 );
 
 it.effect("ProviderSessionManagerV2 fails browser access closed for a missing project", () =>

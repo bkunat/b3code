@@ -1,5 +1,9 @@
 import { assert, describe, it } from "@effect/vitest";
-import { DESKTOP_UPDATE_IN_PROGRESS_TTL_MS } from "@t3tools/contracts";
+import { SERVER_EXIT_CODE_STATE_DIR_OWNED } from "@t3tools/contracts";
+import {
+  DESKTOP_READINESS_CHALLENGE_PARAM,
+  DESKTOP_READINESS_PROOF_PATH,
+} from "@t3tools/shared/desktopReadinessProof";
 import * as Deferred from "effect/Deferred";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
@@ -99,14 +103,14 @@ const runningConfig = {
     mode: "desktop",
     noBrowser: true,
     port: 3774,
-    t3Home: "/tmp/t3",
+    t3Home: "/test-home",
     host: "127.0.0.1",
     desktopBootstrapToken: "token",
     tailscaleServeEnabled: false,
     tailscaleServePort: 443,
   },
   bootstrapDelivery: "fd3",
-  extendEnv: true,
+  extendEnv: false,
   httpBaseUrl: new URL("http://127.0.0.1:3774"),
   captureOutput: false,
   preflightFailure: Option.none(),
@@ -116,14 +120,12 @@ function layerPool(
   labelRef: Ref.Ref<string>,
   options: {
     readonly config?: DesktopBackendStartConfig;
-    readonly resolvePrimary?: Effect.Effect<DesktopBackendStartConfig>;
-    readonly onMainContentsCommand?: (
-      command: DesktopWindow.MainWindowContentsCommand,
-    ) => Effect.Effect<void>;
     readonly fileSystem?: Partial<FileSystem.FileSystem>;
     readonly spawner?: ChildProcessSpawner.ChildProcessSpawner["Service"];
     readonly httpClient?: HttpClient.HttpClient;
-    readonly onReady?: Effect.Effect<void>;
+    readonly onReady?: (baseUrl: URL) => Effect.Effect<void>;
+    readonly onOwnershipConflict?: (title: string, details: string) => Effect.Effect<void>;
+    readonly quit?: Effect.Effect<void>;
     readonly backend?: Effect.Success<ReturnType<typeof makeFakeBackendProcess>>;
   } = {},
 ): Layer.Layer<DesktopBackendPool.DesktopBackendPool> {
@@ -189,10 +191,9 @@ function layerPool(
         DesktopBrowserHost.layer,
         Layer.succeed(DesktopBackendConfiguration.DesktopBackendConfiguration, {
           resolvePrimary:
-            options.resolvePrimary ??
-            (options.config
-              ? Effect.succeed(options.config)
-              : Effect.die("unexpected primary config resolve")),
+            options.config === undefined
+              ? Effect.die("unexpected primary config resolve")
+              : Effect.succeed(options.config),
           resolvePrimaryLabel: Ref.get(labelRef),
           resolveWsl: () => Effect.die("unexpected WSL config resolve"),
           currentBootstrapToken: Effect.die("unexpected bootstrap token read"),
@@ -204,9 +205,12 @@ function layerPool(
           pickFolder: () => Effect.die("unexpected folder picker"),
           pickFiles: () => Effect.die("unexpected file picker"),
           showMessageBox: () => Effect.die("unexpected message box"),
-          showErrorBox: () => Effect.void,
+          showErrorBox:
+            options.onOwnershipConflict ?? (() => Effect.die("unexpected ownership conflict")),
         } satisfies ElectronDialog.ElectronDialog["Service"]),
-        ElectronApp.layer,
+        Layer.mock(ElectronApp.ElectronApp, {
+          quit: options.quit ?? Effect.die("unexpected app quit"),
+        }),
         Layer.succeed(DesktopWindow.DesktopWindow, {
           createMain: Effect.die("unexpected window create"),
           ensureMain: Effect.die("unexpected window ensure"),
@@ -214,15 +218,14 @@ function layerPool(
           activate: Effect.die("unexpected window activate"),
           createMainIfBackendReady: Effect.die("unexpected window create"),
           showConnectingSplash: Effect.void,
-          handleBackendReady: () => options.onReady ?? Effect.void,
+          handleBackendReady: (url) => options.onReady?.(url) ?? Effect.void,
           handleBackendNotReady: Effect.void,
           flushMainWindowBounds: Effect.void,
           prepareCaptureReveal: Effect.void,
           dispatchMenuAction: () => Effect.die("unexpected menu action"),
           dispatchSnapShotEvent: () => Effect.void,
           zoomMain: () => Effect.die("unexpected zoom"),
-          runMainContentsCommand:
-            options.onMainContentsCommand ?? (() => Effect.die("unexpected main contents command")),
+          runMainContentsCommand: () => Effect.die("unexpected main contents command"),
           syncAppearance: Effect.void,
         } satisfies DesktopWindow.DesktopWindow["Service"]),
       ),
@@ -233,191 +236,159 @@ function layerPool(
 const markerPath = "/test-home/runtime/desktop-update-in-progress";
 const runtimePath = "/test-home/userdata/server-runtime.json";
 
-const makeUpdateMarkerFixture = () =>
-  Effect.gen(function* () {
-    const allowReady = yield* Deferred.make<void>();
-    const runtimeChecked = yield* Deferred.make<void>();
-    const markerRemoved = yield* Deferred.make<void>();
-    const readyRuns = yield* Queue.unbounded<void>();
-    let nextPid = 123;
-    const files = new Map([[markerPath, JSON.stringify({ startedAt: 0, expiresAt: 60_000 })]]);
-    const removed: string[] = [];
-    const config: DesktopBackendStartConfig = {
-      executablePath: "/electron",
-      args: [],
-      entryPath: "/server/bin.mjs",
-      cwd: "/server",
-      env: {},
-      bootstrap: {
-        mode: "desktop",
-        noBrowser: true,
-        port: 3774,
-        t3Home: "/test-home",
-        host: "127.0.0.1",
-        desktopBootstrapToken: "token",
-        tailscaleServeEnabled: false,
-        tailscaleServePort: 443,
-      },
-      bootstrapDelivery: "fd3",
-      extendEnv: true,
-      httpBaseUrl: new URL("http://127.0.0.1:3774"),
-      captureOutput: false,
-      preflightFailure: Option.none(),
-    };
-    const layer = layerPool(Ref.makeUnsafe("Local"), {
-      config,
-      fileSystem: {
-        exists: (path) => Effect.succeed(files.has(path) || path === config.entryPath),
-        readFileString: (path) =>
-          (path === runtimePath ? Deferred.succeed(runtimeChecked, undefined) : Effect.void).pipe(
-            Effect.andThen(Effect.sync(() => files.get(path) ?? "")),
-          ),
-        remove: (path) =>
-          Effect.sync(() => {
-            removed.push(path);
-            files.delete(path);
-          }).pipe(
-            Effect.andThen(
-              path === markerPath ? Deferred.succeed(markerRemoved, undefined) : Effect.void,
-            ),
-            Effect.asVoid,
-          ),
-      },
-      spawner: ChildProcessSpawner.make(() =>
-        Effect.gen(function* () {
-          const exited = yield* Deferred.make<ChildProcessSpawner.ExitCode>();
-          const exit = Deferred.succeed(exited, ChildProcessSpawner.ExitCode(0)).pipe(
-            Effect.asVoid,
-          );
-          // Like the real spawner, closing the run's scope ends the process.
-          yield* Effect.addFinalizer(() => exit);
-          return ChildProcessSpawner.makeHandle({
-            pid: ChildProcessSpawner.ProcessId(nextPid++),
-            stdout: Stream.empty,
-            stderr: Stream.empty,
-            all: Stream.empty,
-            exitCode: Deferred.await(exited),
-            exitStatus: Effect.map(Deferred.await(exited), (code) => ({
-              _tag: "Exited",
-              code,
-            })),
-            isRunning: Effect.succeed(true),
-            kill: () => exit,
-            stdin: Sink.drain,
-            getInputFd: () => Sink.drain,
-            getOutputFd: () => Stream.empty,
-            unref: Effect.succeed(Effect.void),
-          });
-        }),
-      ),
-      httpClient: HttpClient.make((request) =>
-        Deferred.await(allowReady).pipe(
-          Effect.as(HttpClientResponse.fromWeb(request, new Response(null, { status: 200 }))),
-        ),
-      ),
-      onReady: Queue.offer(readyRuns, undefined).pipe(Effect.asVoid),
-    });
-    const publishRuntime = (pid: number) =>
-      files.set(
-        runtimePath,
-        JSON.stringify({
-          version: 1,
-          pid,
-          port: 3774,
-          origin: "http://127.0.0.1:3774",
-          startedAt: "2026-10-27T00:00:00.000Z",
-        }),
-      );
-    return {
-      layer,
-      files,
-      removed,
-      allowReady,
-      readyRuns,
-      runtimeChecked,
-      markerRemoved,
-      publishRuntime,
-    };
-  });
+const makePrimaryProcess = Effect.fn("test.makePrimaryProcess")(function* () {
+  const started = yield* Deferred.make<void>();
+  const exited = yield* Deferred.make<ChildProcessSpawner.ExitCode>();
+  const startCount = yield* Ref.make(0);
+  const finish = (code: number) =>
+    Deferred.succeed(exited, ChildProcessSpawner.ExitCode(code)).pipe(Effect.asVoid);
+  const exitCode = Deferred.await(exited);
+  const spawner = ChildProcessSpawner.make(() =>
+    Effect.gen(function* () {
+      yield* Ref.update(startCount, (count) => count + 1);
+      yield* Effect.addFinalizer(() => finish(0));
+      yield* Deferred.succeed(started, undefined);
+      return ChildProcessSpawner.makeHandle({
+        pid: ChildProcessSpawner.ProcessId(123),
+        stdout: Stream.empty,
+        stderr: Stream.empty,
+        all: Stream.empty,
+        stdin: Sink.drain,
+        getInputFd: () => Sink.drain,
+        getOutputFd: () => Stream.empty,
+        exitCode,
+        exitStatus: Effect.map(exitCode, (code) => ({ _tag: "Exited", code })),
+        isRunning: Deferred.isDone(exited).pipe(Effect.map((done) => !done)),
+        kill: () => finish(0),
+        unref: Effect.succeed(Effect.void),
+      });
+    }),
+  );
+  return { spawner, started: Deferred.await(started), startCount: Ref.get(startCount), finish };
+});
 
 describe("DesktopBackendPool", () => {
   it.effect(
-    "keeps the update marker after HTTP readiness until the backend publishes its runtime",
+    "waits for the native loopback proof and leaves the upstream update handoff alone",
     () =>
       Effect.gen(function* () {
-        const fixture = yield* makeUpdateMarkerFixture();
+        const backend = yield* makePrimaryProcess();
+        const rejectedProof = yield* Deferred.make<void>();
+        const openedWindow = yield* Deferred.make<string>();
+        const readyProof = yield* Ref.make(false);
+        const updateAccess: string[] = [];
+        const requests: string[] = [];
+        const proofPath = `${DESKTOP_READINESS_PROOF_PATH}?${DESKTOP_READINESS_CHALLENGE_PARAM}=primary-launch`;
+
+        const layer = layerPool(Ref.makeUnsafe("Local"), {
+          spawner: backend.spawner,
+          config: {
+            ...runningConfig,
+            readinessProbe: Effect.succeed({
+              path: proofPath,
+              accept: (body) =>
+                body === "own-launch-proof"
+                  ? Effect.succeed(true)
+                  : Deferred.succeed(rejectedProof, undefined).pipe(Effect.as(false)),
+            }),
+          },
+          httpClient: HttpClient.make((request) =>
+            Ref.get(readyProof).pipe(
+              Effect.map((ready) => {
+                requests.push(request.url);
+                return HttpClientResponse.fromWeb(
+                  request,
+                  new Response(ready ? "own-launch-proof" : "foreign-response"),
+                );
+              }),
+            ),
+          ),
+          fileSystem: {
+            exists: (path) => Effect.succeed(path === runningConfig.entryPath),
+            readFileString: (path) =>
+              Effect.sync(() => {
+                updateAccess.push(path);
+                return path === markerPath ? '{"startedAt":0,"expiresAt":60000}' : "";
+              }),
+            remove: (path) =>
+              Effect.sync(() => {
+                updateAccess.push(path);
+              }),
+            writeFileString: (path) =>
+              Effect.sync(() => {
+                updateAccess.push(path);
+              }),
+          },
+          onReady: (url) => Deferred.succeed(openedWindow, url.origin).pipe(Effect.asVoid),
+        });
+
         yield* Effect.gen(function* () {
           const pool = yield* DesktopBackendPool.DesktopBackendPool;
           const primary = yield* pool.primary;
           yield* primary.start;
-          yield* Deferred.succeed(fixture.allowReady, undefined);
-          yield* Queue.take(fixture.readyRuns);
-          assert.isTrue(
-            fixture.files.has(markerPath),
-            "a launcher could neither wait nor adopt between readiness and publication",
-          );
-          yield* Deferred.await(fixture.runtimeChecked);
-          yield* TestClock.adjust(Duration.seconds(5));
-          assert.isTrue(fixture.files.has(markerPath));
-          fixture.publishRuntime(456);
-          yield* TestClock.adjust(Duration.seconds(1));
-          assert.isTrue(
-            fixture.files.has(markerPath),
-            "another process's runtime is not the replacement",
-          );
-          fixture.publishRuntime(123);
-          yield* TestClock.adjust(Duration.seconds(1));
-          yield* Deferred.await(fixture.markerRemoved);
-          assert.deepEqual(fixture.removed, [markerPath]);
-        }).pipe(Effect.provide(fixture.layer));
+          yield* Deferred.await(rejectedProof);
+          assert.isFalse((yield* primary.snapshot).ready);
+          assert.isFalse(yield* Deferred.isDone(openedWindow));
+
+          yield* Ref.set(readyProof, true);
+          yield* TestClock.adjust(Duration.millis(100));
+          assert.equal(yield* Deferred.await(openedWindow), runningConfig.httpBaseUrl.origin);
+          assert.isTrue((yield* primary.snapshot).ready);
+          assert.deepEqual(requests, [
+            new URL(proofPath, runningConfig.httpBaseUrl).href,
+            new URL(proofPath, runningConfig.httpBaseUrl).href,
+          ]);
+
+          yield* primary.stop();
+          assert.isEmpty(updateAccess);
+        }).pipe(Effect.provide(layer));
       }),
   );
 
-  it.effect("leaves a replacement update marker written while an earlier wait is pending", () =>
+  it.effect("reports the existing server and quits when the child loses the home lock", () =>
     Effect.gen(function* () {
-      const fixture = yield* makeUpdateMarkerFixture();
-      yield* Effect.gen(function* () {
-        const pool = yield* DesktopBackendPool.DesktopBackendPool;
-        const primary = yield* pool.primary;
-        yield* primary.start;
-        yield* Deferred.succeed(fixture.allowReady, undefined);
-        yield* Queue.take(fixture.readyRuns);
-        yield* Deferred.await(fixture.runtimeChecked);
-        yield* TestClock.adjust(Duration.millis(DESKTOP_UPDATE_IN_PROGRESS_TTL_MS - 1_000));
-        const replacement = JSON.stringify({ startedAt: 59_000, expiresAt: 119_000 });
-        fixture.files.set(markerPath, replacement);
-        yield* TestClock.adjust(Duration.millis(DESKTOP_UPDATE_IN_PROGRESS_TTL_MS));
-        assert.equal(fixture.files.get(markerPath), replacement);
-        assert.deepEqual(fixture.removed, []);
-      }).pipe(Effect.provide(fixture.layer));
-    }),
-  );
+      const backend = yield* makePrimaryProcess();
+      const quitting = yield* Deferred.make<void>();
+      const events: string[] = [];
+      const layer = layerPool(Ref.makeUnsafe("Local"), {
+        config: runningConfig,
+        spawner: backend.spawner,
+        httpClient: HttpClient.make(() => Effect.never),
+        fileSystem: {
+          exists: (path) => Effect.succeed(path === runningConfig.entryPath),
+          readFileString: (path) =>
+            Effect.sync(() => {
+              assert.equal(path, runtimePath);
+              return JSON.stringify({ pid: process.pid, port: 4567, serviceManaged: true });
+            }),
+        },
+        onReady: () => Effect.die("a conflicting backend cannot be ready"),
+        onOwnershipConflict: (_title, details) =>
+          Effect.sync(() => {
+            assert.include(details, `PID ${process.pid}, port 4567`);
+            events.push("ownership conflict");
+          }),
+        quit: Effect.sync(() => {
+          events.push("quit");
+        }).pipe(Effect.andThen(Deferred.succeed(quitting, undefined)), Effect.asVoid),
+      });
 
-  it.effect("a later backend run's readiness supersedes the earlier run's marker wait", () =>
-    Effect.gen(function* () {
-      const fixture = yield* makeUpdateMarkerFixture();
       yield* Effect.gen(function* () {
         const pool = yield* DesktopBackendPool.DesktopBackendPool;
         const primary = yield* pool.primary;
         yield* primary.start;
-        yield* Deferred.succeed(fixture.allowReady, undefined);
-        yield* Queue.take(fixture.readyRuns);
-        yield* Deferred.await(fixture.runtimeChecked);
-        yield* TestClock.adjust(Duration.seconds(30));
-        yield* primary.stop();
-        yield* primary.start;
-        yield* Queue.take(fixture.readyRuns);
-        yield* TestClock.adjust(Duration.seconds(31));
-        assert.isTrue(
-          fixture.files.has(markerPath),
-          "the earlier run's wait must not end the later run's handoff",
-        );
-        assert.deepEqual(fixture.removed, []);
-        fixture.publishRuntime(124);
-        yield* TestClock.adjust(Duration.millis(100));
-        yield* Deferred.await(fixture.markerRemoved);
-        assert.deepEqual(fixture.removed, [markerPath]);
-      }).pipe(Effect.provide(fixture.layer));
+        yield* backend.started;
+        yield* backend.finish(SERVER_EXIT_CODE_STATE_DIR_OWNED);
+        yield* Deferred.await(quitting);
+
+        const snapshot = yield* primary.snapshot;
+        assert.isFalse(snapshot.ready);
+        assert.isFalse(snapshot.desiredRunning);
+        assert.isFalse(snapshot.restartScheduled);
+        assert.isTrue(Option.isNone(snapshot.activePid));
+        assert.deepEqual(events, ["ownership conflict", "quit"]);
+        assert.equal(yield* backend.startCount, 1);
+      }).pipe(Effect.provide(layer));
     }),
   );
 
@@ -426,14 +397,14 @@ describe("DesktopBackendPool", () => {
       const backend = yield* makeFakeBackendProcess();
       yield* Effect.gen(function* () {
         const pool = yield* DesktopBackendPool.DesktopBackendPool;
-        const id = DesktopBackendPool.BackendInstanceId("wsl:Ubuntu");
+        const id = DesktopBackendPool.BackendInstanceId("secondary");
         const ready = yield* Deferred.make<void>();
         const siblingStarted = yield* Deferred.make<void>();
         const finishSibling = yield* Deferred.make<void>();
         let siblingCompleted = false;
         const instance = yield* pool.register({
           id,
-          label: Effect.succeed("WSL (Ubuntu)"),
+          label: Effect.succeed("Secondary"),
           configResolve: Effect.succeed(runningConfig),
           onReady: () => Deferred.succeed(ready, undefined).pipe(Effect.asVoid),
         });
@@ -471,20 +442,20 @@ describe("DesktopBackendPool", () => {
         assert.isFalse(yield* backend.isRunning);
         assert.isTrue(Option.isNone((yield* instance.snapshot).activePid));
         assert.isTrue(Option.isNone(yield* pool.get(id)));
-      }).pipe(Effect.provide(layerPool(Ref.makeUnsafe("Windows"), { backend })));
+      }).pipe(Effect.provide(layerPool(Ref.makeUnsafe("Local"), { backend })));
     }),
   );
 
   it.effect("unregister stops the registered instance", () =>
     Effect.gen(function* () {
-      const id = DesktopBackendPool.BackendInstanceId("wsl:Ubuntu");
+      const id = DesktopBackendPool.BackendInstanceId("secondary");
       const pool = yield* DesktopBackendPool.DesktopBackendPool;
       const instance = yield* pool.register({
         id,
-        label: Effect.succeed("WSL (Ubuntu)"),
+        label: Effect.succeed("Secondary"),
         configResolve: Effect.succeed({
           ...runningConfig,
-          preflightFailure: Option.some({ reason: "WSL starting", fatal: false }),
+          preflightFailure: Option.some({ reason: "secondary starting", fatal: false }),
         }),
       });
       yield* instance.start;
@@ -496,76 +467,6 @@ describe("DesktopBackendPool", () => {
       assert.equal(stopped.desiredRunning, false);
       assert.equal(stopped.restartScheduled, false);
       assert.equal(Option.isNone(yield* pool.get(id)), true);
-    }).pipe(Effect.provide(layerPool(Ref.makeUnsafe("Windows")))),
-  );
-
-  it.effect("reloads a main window that read the WSL endpoint before the Windows fallback", () =>
-    Effect.gen(function* () {
-      const events: string[] = [];
-      let resolves = 0;
-      const resolvePrimary = Effect.sync(() =>
-        resolves++ === 0
-          ? {
-              ...runningConfig,
-              preflightFailure: Option.some({
-                reason: "WSL still unavailable",
-                fatal: false,
-                retryLimit: 1,
-              }),
-            }
-          : runningConfig,
-      );
-      const ready = yield* Deferred.make<void>();
-      yield* Effect.gen(function* () {
-        const primary = yield* (yield* DesktopBackendPool.DesktopBackendPool).primary;
-        yield* primary.start;
-        yield* TestClock.adjust(Duration.seconds(1));
-        yield* Deferred.await(ready);
-
-        assert.deepEqual(events, ["reload", "ready"]);
-      }).pipe(
-        Effect.provide(
-          layerPool(Ref.makeUnsafe("WSL"), {
-            resolvePrimary,
-            spawner: ChildProcessSpawner.make(() =>
-              Effect.gen(function* () {
-                const exited = yield* Deferred.make<ChildProcessSpawner.ExitCode>();
-                const exit = Deferred.succeed(exited, ChildProcessSpawner.ExitCode(0)).pipe(
-                  Effect.asVoid,
-                );
-                yield* Effect.addFinalizer(() => exit);
-                return ChildProcessSpawner.makeHandle({
-                  pid: ChildProcessSpawner.ProcessId(123),
-                  stdout: Stream.empty,
-                  stderr: Stream.empty,
-                  all: Stream.empty,
-                  exitCode: Deferred.await(exited),
-                  exitStatus: Effect.map(Deferred.await(exited), (code) => ({
-                    _tag: "Exited",
-                    code,
-                  })),
-                  isRunning: Effect.succeed(true),
-                  kill: () => exit,
-                  stdin: Sink.drain,
-                  getInputFd: () => Sink.drain,
-                  getOutputFd: () => Stream.empty,
-                  unref: Effect.succeed(Effect.void),
-                });
-              }),
-            ),
-            httpClient: HttpClient.make((request) =>
-              Effect.succeed(
-                HttpClientResponse.fromWeb(request, new Response(null, { status: 200 })),
-              ),
-            ),
-            onMainContentsCommand: (command) => Effect.sync(() => void events.push(command)),
-            onReady: Effect.sync(() => void events.push("ready")).pipe(
-              Effect.andThen(Deferred.succeed(ready, undefined)),
-              Effect.asVoid,
-            ),
-          }),
-        ),
-      );
-    }),
+    }).pipe(Effect.provide(layerPool(Ref.makeUnsafe("Local")))),
   );
 });

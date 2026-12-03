@@ -38,9 +38,12 @@ const layerServerConfig = (overrides?: Partial<ServerConfig.ServerConfig["Servic
     }),
   ).pipe(Layer.provide(ServerConfig.layerTest(process.cwd(), { prefix: "t3-auth-server-test-" })));
 
-const layerEnvironmentAuth = (overrides?: Partial<ServerConfig.ServerConfig["Service"]>) =>
+const layerEnvironmentAuth = (
+  overrides?: Partial<ServerConfig.ServerConfig["Service"]>,
+  policy = ManagedPolicy.layerTest(),
+) =>
   EnvironmentAuth.layer.pipe(
-    Layer.provide(ManagedPolicy.layerTest()),
+    Layer.provide(policy),
     Layer.provideMerge(SqlitePersistence.layerMemory),
     Layer.provide(ServerSecretStore.layer),
     Layer.provide(ServerEnvironment.layerIdentity),
@@ -82,6 +85,78 @@ const requestMetadata = {
 it.layer(Layer.mergeAll(NodeServices.layer, NodePlatformCrypto.layer))(
   "EnvironmentAuth.layer",
   (it) => {
+    it.effect("keeps legacy pairing data while accepting only the local startup grant", () =>
+      Effect.gen(function* () {
+        const auth = yield* EnvironmentAuth.EnvironmentAuth;
+        const grants = yield* PairingGrantStore.PairingGrantStore;
+        const sessions = yield* SessionStore.SessionStore;
+        const legacyGrant = yield* grants.issueOneTimeToken({ subject: "one-time-token" });
+        const legacySession = yield* sessions.issue({
+          subject: "one-time-token",
+          method: "bearer-access-token",
+        });
+        const localClient = { ...requestMetadata, ipAddress: "127.0.0.1" };
+
+        expect(
+          (yield* auth.createBrowserSession(legacyGrant.credential, localClient).pipe(Effect.flip))
+            ._tag,
+        ).toBe("ServerAuthInvalidCredentialError");
+        expect(
+          (yield* auth
+            .authenticateHttpRequest(makeBearerRequest(legacySession.token))
+            .pipe(Effect.flip))._tag,
+        ).toBe("ServerAuthInvalidCredentialError");
+        expect((yield* grants.listActive()).map((link) => link.id)).toContain(legacyGrant.id);
+        expect((yield* sessions.listActive()).map((session) => session.sessionId)).toContain(
+          legacySession.sessionId,
+        );
+
+        const startup = yield* auth.issueStartupPairingCredential();
+        const exchange = yield* auth.createBrowserSession(startup.credential, localClient);
+        expect(exchange.response.authenticated).toBe(true);
+      }).pipe(
+        Effect.provide(
+          layerEnvironmentAuth(
+            undefined,
+            Layer.effect(
+              ManagedPolicy.ManagedPolicy,
+              ManagedPolicy.fromDocument("/test/no-policy.json", undefined).pipe(
+                Effect.map(ManagedPolicy.restrictToB3),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+
+    it.effect("exchanges the desktop bootstrap seed on a B3 launch", () =>
+      Effect.gen(function* () {
+        const auth = yield* EnvironmentAuth.EnvironmentAuth;
+        const localClient = { ...requestMetadata, ipAddress: "127.0.0.1" };
+        const session = yield* auth.exchangeBootstrapCredentialForAccessToken(
+          "desktop-bootstrap-token",
+          undefined,
+          localClient,
+        );
+        const authenticated = yield* auth.authenticateHttpRequest(
+          makeBearerRequest(session.access_token),
+        );
+        expect(authenticated.subject).toBe("desktop-bootstrap");
+      }).pipe(
+        Effect.provide(
+          layerEnvironmentAuth(
+            { mode: "desktop", desktopBootstrapToken: "desktop-bootstrap-token" },
+            Layer.effect(
+              ManagedPolicy.ManagedPolicy,
+              ManagedPolicy.fromDocument("/test/no-policy.json", undefined).pipe(
+                Effect.map(ManagedPolicy.restrictToB3),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+
     it.effect("uses the reusable dev cookie without overriding a normal scoped cookie", () =>
       Effect.gen(function* () {
         const serverAuth = yield* EnvironmentAuth.EnvironmentAuth;

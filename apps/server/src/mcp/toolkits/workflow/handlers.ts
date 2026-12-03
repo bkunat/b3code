@@ -52,13 +52,9 @@ export const layer = McpToolAccess.toLayer(WorkflowToolkit, {
         return yield* workflows.get(runId).pipe(Effect.mapError(refused));
       }),
     ),
-    McpToolAccess.writesOwnerWork("start or change workflow runs, or read hook paths", (input) =>
+    McpToolAccess.writesOwnerWork("start or change workflow runs", (input) =>
       Effect.gen(function* () {
         const workflows = yield* Workflows.Workflows;
-        // A hook's path holds its secret, and posting to it starts a run.
-        if (input.action === "hooks") {
-          return { hooks: yield* workflows.hooks.pipe(Effect.mapError(refused)) };
-        }
         if (input.action === "start") {
           const name = yield* required(input.workflow, "workflow");
           const idempotencyKey = yield* required(input.idempotencyKey, "idempotencyKey");

@@ -642,3 +642,45 @@ export const make = Effect.gen(function* () {
 });
 
 export const layer = Layer.effect(DesktopServerExposure, make);
+
+export const layerLocalOnly = Layer.effect(
+  DesktopServerExposure,
+  Effect.gen(function* () {
+    const state = yield* Ref.make(initialRuntimeState());
+    const getState = Ref.get(state).pipe(Effect.map(toContractState));
+    const ignoreChange = getState.pipe(Effect.map((state) => ({ state, requiresRelaunch: false })));
+    return DesktopServerExposure.of({
+      getState,
+      configureFromSettings: Effect.fn("desktop.serverExposure.configureLocalOnly")(function* ({
+        port,
+      }) {
+        const exposure = resolveDesktopServerExposure({
+          mode: "local-only",
+          port,
+          networkInterfaces: {},
+        });
+        const next = runtimeStateFromResolvedExposure({
+          requestedMode: "local-only",
+          settings: DesktopAppSettings.DEFAULT_DESKTOP_SETTINGS,
+          exposure,
+          port,
+        });
+        yield* Ref.set(state, next);
+        return toContractState(next);
+      }),
+      backendConfig: Ref.get(state).pipe(Effect.map(toBackendConfig)),
+      getAdvertisedEndpoints: Ref.get(state).pipe(
+        Effect.map((state) =>
+          resolveDesktopCoreAdvertisedEndpoints({
+            port: state.port,
+            exposure: toResolvedExposure(state),
+          }),
+        ),
+      ),
+      setMode: Effect.fn("desktop.serverExposure.ignoreModeChange")(() => ignoreChange),
+      setTailscaleServeEnabled: Effect.fn("desktop.serverExposure.ignoreServeChange")(
+        () => ignoreChange,
+      ),
+    });
+  }),
+);

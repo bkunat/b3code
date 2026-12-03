@@ -22,7 +22,6 @@ import * as Schema from "effect/Schema";
 import { Argument, Command, Flag, GlobalFlag } from "effect/cli";
 import { FetchHttpClient, HttpClient, HttpClientError } from "effect/http";
 
-import * as EnvironmentAuth from "../auth/EnvironmentAuth.ts";
 import * as ServerSecretStore from "../auth/ServerSecretStore.ts";
 
 import * as ServerConfig from "../config.ts";
@@ -347,7 +346,7 @@ const runProjectMutation = Effect.fn("runProjectMutation")(function* (
   >,
 ) {
   const logLevel = yield* GlobalFlag.LogLevel;
-  const config = yield* resolveCliAuthConfig(flags, logLevel);
+  const config = yield* resolveCliAuthConfig(flags, logLevel, { prepareDirectories: false });
   const minimumLogLevel = config.logLevel;
 
   return yield* Effect.gen(function* () {
@@ -362,7 +361,8 @@ const runProjectMutation = Effect.fn("runProjectMutation")(function* (
             >[0]),
         });
       }, Effect.mapError(projectCommandErrorFromServerAnswer)),
-      locally: Effect.promise(() => import("../orchestration-v2/runtimeLayer.ts")).pipe(
+      locally: ServerConfig.ensureServerDirectories(config).pipe(
+        Effect.andThen(Effect.promise(() => import("../orchestration-v2/runtimeLayer.ts"))),
         Effect.flatMap(({ layerProjectService }) =>
           Effect.gen(function* () {
             const projects = yield* ProjectService.ProjectService;
@@ -386,7 +386,7 @@ const runProjectMutation = Effect.fn("runProjectMutation")(function* (
   }).pipe(
     Effect.scoped,
     Effect.provide(
-      Layer.mergeAll(EnvironmentAuth.layerRuntime, WorkspacePaths.layer).pipe(
+      WorkspacePaths.layer.pipe(
         Layer.provideMerge(FetchHttpClient.layer),
         Layer.provideMerge(ServerConfig.layer(config)),
         Layer.provide(Layer.succeed(References.MinimumLogLevel, minimumLogLevel)),

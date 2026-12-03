@@ -16,7 +16,6 @@ import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import * as DeviceService from "../../../device/DeviceService.ts";
 import * as ThreadManagementService from "../../../orchestration-v2/ThreadManagementService.ts";
-import { threadWorkspaceRoot } from "../../../project/threadWorkspaceRoot.ts";
 import * as McpInvocationContext from "../../McpInvocationContext.ts";
 import * as McpToolAccess from "../../McpToolAccess.ts";
 import { DeviceScreenshotToolkit, DeviceStandardToolkit, DeviceToolkit } from "./tools.ts";
@@ -35,30 +34,14 @@ export function agentDeviceQuickStart(
   device: DeviceSummary,
   targetArgs = agentDeviceTargetArgs(device),
   command = "agent-device",
-  host?:
-    | { readonly kind: "eas" }
-    | { readonly kind: "simlock"; readonly installDirectory?: string },
 ): string {
   const executable = shellWord(command);
   const target = targetArgs.map(shellWord).join(" ");
   const run = (args: string) => [executable, args, target].filter(Boolean).join(" ");
   const platformNotes =
-    host?.kind === "simlock"
-      ? [
-          device.physical
-            ? "This is a real device leased from a Simlock pool (alpha in T3 Code). It is not wiped when the lease ends: Simlock removes apps that were not on it when it was enrolled (on an iPhone, not App Store or TestFlight apps) and leaves all other data, including keychain items, so call device_close with shutdown: true when you are done."
-            : "This device is leased from a Simlock pool (alpha in T3 Code). The lease returns it to the pool, wiped, when it ends, so call device_close with shutdown: true when you are done. It starts with no apps installed.",
-          host.installDirectory
-            ? `agent-device accepts install for this lease only when run from ${host.installDirectory}.`
-            : "",
-        ]
-          .filter(Boolean)
-          .join(" ")
-      : host?.kind === "eas"
-        ? "This is an Expo Simulators session in the cloud. It bills the Expo account per minute until it stops, so call device_close with shutdown: true when you are done. It starts with no apps installed: install-from-source <url> installs a build from a URL (iOS needs a .tar.gz containing a .app), and install uploads one from this machine."
-        : device.platform === "ios"
-          ? "First use builds an XCTest runner and can take a couple of minutes; later commands are fast."
-          : "The Android snapshot helper installs itself on first use.";
+    device.platform === "ios"
+      ? "First use builds an XCTest runner and can take a couple of minutes. Later commands are fast."
+      : "The Android snapshot helper installs itself on first use.";
   return [
     `The user is watching ${device.name} (${device.version}) in the Device panel.`,
     target === ""
@@ -321,22 +304,18 @@ const handlers = {
             "Agent device access requires enabled device support, agent access, and an available simulator platform on this host.",
         });
       }
-      const session = yield* devices.open(
-        {
-          threadId: scope.thread.threadId,
-          hostId: target.hostId,
-          deviceId: target.id,
-          platform: target.platform,
-        },
-        { workspaceRoot: yield* threadWorkspaceRoot(scope.thread.threadId) },
-      );
+      const session = yield* devices.open({
+        threadId: scope.thread.threadId,
+        hostId: target.hostId,
+        deviceId: target.id,
+        platform: target.platform,
+      });
       const after = yield* devices.state;
       const device =
         after.devices.find(
           (candidate) => candidate.hostId === session.hostId && candidate.id === session.deviceId,
         ) ?? target;
-      // Target the opened device: an Expo device and its agent-device daemon
-      // exist only once its session runs, and Android ids change on boot.
+      // Android ids can change when the emulator boots.
       const opened = {
         threadId: scope.thread.threadId,
         hostId: session.hostId,
@@ -344,7 +323,6 @@ const handlers = {
       };
       const holders = yield* settleClaims(opened);
       const agent = yield* devices.agentTarget(opened);
-      const hostKind = after.hosts.find((host) => host.id === device.hostId)?.kind;
       const targetArgs = [
         ...(agent.agentDeviceId === null
           ? []
@@ -370,19 +348,7 @@ const handlers = {
                   : `Threads ${holders.join(", ")} also have this device open and may be driving it. If a command fails with DEVICE_IN_USE, open another device from device_list or wait for those threads.`,
               ]
             : []),
-          agentDeviceQuickStart(
-            device,
-            [],
-            command,
-            hostKind === "simlock"
-              ? {
-                  kind: "simlock",
-                  ...(agent.installDirectory ? { installDirectory: agent.installDirectory } : {}),
-                }
-              : hostKind === "eas"
-                ? { kind: "eas" }
-                : undefined,
-          ),
+          agentDeviceQuickStart(device, [], command),
         ].join("\n"),
       };
     }).pipe(Effect.mapError(toolError)),

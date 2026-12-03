@@ -43,9 +43,10 @@ const withPreviewScope = flow(
     issuedAt: 1,
   }),
   Effect.provide(
-    Layer.mergeAll(PreviewAutomationBroker.layer, liveThreadsLayer).pipe(
-      Layer.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
-    ),
+    Layer.mergeAll(
+      Layer.effect(PreviewAutomationBroker.PreviewAutomationBroker, PreviewAutomationBroker.make),
+      liveThreadsLayer,
+    ).pipe(Layer.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
   ),
 );
 

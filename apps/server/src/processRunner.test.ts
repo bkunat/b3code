@@ -313,6 +313,22 @@ const expectHelperPid = (stdout: string) => {
 };
 
 describe("ProcessRunner.layer", () => {
+  it.live("can run a child with only the provided environment", () =>
+    Effect.gen(function* () {
+      const runner = yield* ProcessRunner.ProcessRunner;
+      const command = process.execPath;
+      const args = ["-p", "JSON.stringify([process.env.PATH ?? null, process.env.B3_RUNNER_TEST])"];
+      const env = { B3_RUNNER_TEST: "provided" };
+      const inherited = yield* runner.run({ command, args, env });
+      const isolated = yield* runner.run({ command, args, env, extendEnv: false });
+      expect(JSON.parse(inherited.stdout)).toEqual([
+        (yield* HostProcess.Environment).PATH ?? null,
+        "provided",
+      ]);
+      expect(JSON.parse(isolated.stdout)).toEqual([null, "provided"]);
+    }).pipe(Effect.provide(ProcessRunner.layer.pipe(Layer.provide(NodeServices.layer)))),
+  );
+
   // Forking the server for every git call stalls its event loop in proportion to its RSS.
   it.live.skipIf(HostProcess.Platform.defaultValue() !== "linux")(
     "launches commands from a helper process instead of forking the server",

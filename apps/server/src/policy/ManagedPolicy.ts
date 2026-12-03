@@ -6,14 +6,16 @@
  */
 import * as NodeModule from "node:module";
 
-import { ManagedPolicyDocument, type ManagedPolicySummary } from "@t3tools/contracts";
-import * as Config from "effect/Config";
+import {
+  ManagedPolicyDocument,
+  type ManagedPolicyClient,
+  type ManagedPolicySummary,
+} from "@t3tools/contracts";
 import * as Context from "effect/Context";
 import * as Digest from "effect/crypto/Digest";
 import * as Effect from "effect/Effect";
 import * as Hex from "effect/encoding/Hex";
 import * as Layer from "effect/Layer";
-import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 
 import * as HostProcess from "@t3tools/shared/HostProcess";
@@ -25,10 +27,14 @@ import {
   readManagedPolicyFile,
 } from "@t3tools/shared/managedPolicyFile";
 
-import { telemetryChannel } from "../config.ts";
-import * as ManagedLimits from "./managedLimits.ts";
 import * as ManagedProviders from "./managedProviders.ts";
 import * as ManagedSettings from "./managedSettings.ts";
+
+export type EffectivePolicyDocument = Omit<ManagedPolicyDocument, "limits"> & {
+  readonly limits: Omit<NonNullable<ManagedPolicyDocument["limits"]>, "clients"> & {
+    readonly clients: ReadonlyArray<ManagedPolicyClient>;
+  };
+};
 
 export class ManagedPolicy extends Context.Service<
   ManagedPolicy,
@@ -36,6 +42,7 @@ export class ManagedPolicy extends Context.Service<
     /** Where the policy is read from, whether or not a file exists there. */
     readonly path: string;
     readonly document: ManagedPolicyDocument | undefined;
+    readonly effectiveDocument?: EffectivePolicyDocument;
     readonly settings: ManagedSettings.ManagedSettings;
     readonly providers: ManagedProviders.ManagedProviders;
     /** What clients are told; absent when no policy applies. */
@@ -69,10 +76,13 @@ export const loadedPolicy = Effect.fn("ManagedPolicy.loadedPolicy")(function* (
  * Only an explicit `false` restricts.
  */
 export function deniedBy(
-  policy: Pick<ManagedPolicy["Service"], "document">,
+  policy: Pick<ManagedPolicy["Service"], "document" | "effectiveDocument">,
   capability: "webhookTasks" | "telemetry" | "previewTunnel" | "worktreeLayoutCommands",
 ): string | undefined {
-  return policy.document?.limits?.[capability] === false ? policy.document.organization : undefined;
+  if (policy.document?.limits?.[capability] === false) return policy.document.organization;
+  return policy.effectiveDocument?.limits?.[capability] === false
+    ? policy.effectiveDocument.organization
+    : undefined;
 }
 
 /** Build the service from a decoded document; fails when the document cannot be enforced. */
@@ -124,9 +134,13 @@ export const fromDocument = Effect.fn("ManagedPolicy.fromDocument")(function* (
   });
 });
 
+const limitsAllowConnect = (document: ManagedPolicyDocument | EffectivePolicyDocument) =>
+  document.limits?.connect !== false &&
+  (document.limits?.clients === undefined || document.limits.clients.includes("remote"));
+
 // Copies only what clients may see; other limits can carry values that stay on the server.
 function summarizeLimits(
-  document: ManagedPolicyDocument,
+  document: ManagedPolicyDocument | EffectivePolicyDocument,
   lockedInstanceFields: Readonly<Record<string, ReadonlyArray<string>>>,
 ): LimitsSummary {
   const {
@@ -140,10 +154,10 @@ function summarizeLimits(
     providers,
     updates,
   } = document.limits ?? {};
-  const connect = ManagedLimits.allowsConnect({ document });
+  const connect = limitsAllowConnect(document);
   return {
     ...(maxRuntimeMode === undefined ? {} : { maxRuntimeMode }),
-    ...(clients === undefined ? {} : { clients }),
+    ...(clients?.[0] === undefined ? {} : { clients: [clients[0], ...clients.slice(1)] }),
     ...(connect ? {} : { connect: false }),
     ...(webhookTasks === undefined ? {} : { webhookTasks }),
     ...(telemetry === undefined ? {} : { telemetry }),
@@ -176,28 +190,44 @@ export const load = Effect.fn("ManagedPolicy.load")(function* (path: string) {
   return yield* fromDocument(path, yield* readManagedPolicyFile(path));
 });
 
-const make = Effect.gen(function* () {
-  // Source builds may read a policy from elsewhere so it can be tried without root. Release
-  // builds never do: any override a user can set is a way around the policy.
-  const devPath =
-    telemetryChannel === "dev"
-      ? yield* Config.option(Config.String("T3CODE_DEV_MANAGED_POLICY_PATH")).pipe(
-          Effect.orElseSucceed(() => Option.none<string>()),
-        )
-      : Option.none<string>();
-  const platform = yield* HostProcess.Platform;
-  const policy = yield* Option.match(devPath, {
-    onSome: load,
-    onNone: () =>
-      readManagedPolicy(platform, [
-        ...ManagedProviders.knownDriverLabels().map(({ driver }) => driver),
-        "grok",
-      ]).pipe(
-        Effect.flatMap((found) =>
-          fromDocument(found?.source ?? managedPolicyPath(platform), found?.document),
-        ),
+export function restrictToB3(policy: ManagedPolicy["Service"]): ManagedPolicy["Service"] {
+  const limits = policy.document?.limits;
+  const effectiveDocument: EffectivePolicyDocument = {
+    ...policy.document,
+    schemaVersion: 1,
+    organization: policy.document?.organization ?? "B3 Code",
+    limits: {
+      ...limits,
+      clients: (limits?.clients ?? ["desktop", "local-browser"]).filter(
+        (client) => client !== "remote",
       ),
-  });
+      connect: false,
+      webhookTasks: false,
+      telemetry: false,
+      previewTunnel: false,
+      browserCookieImport: false,
+      updates: { ...limits?.updates, mode: "off" },
+    },
+  };
+  return {
+    ...policy,
+    effectiveDocument,
+    summary: {
+      organization: effectiveDocument.organization,
+      lockedSettings: policy.settings.lockedPaths,
+      ...policy.summary,
+      limits: summarizeLimits(effectiveDocument, policy.providers.lockedInstanceFields),
+    },
+  };
+}
+
+const make = Effect.gen(function* () {
+  const platform = yield* HostProcess.Platform;
+  const found = yield* readManagedPolicy(platform, [
+    ...ManagedProviders.knownDriverLabels().map(({ driver }) => driver),
+    "grok",
+  ]);
+  const policy = yield* fromDocument(found?.source ?? managedPolicyPath(platform), found?.document);
   const path = policy.path;
   if (policy.summary !== undefined) {
     yield* Effect.logInfo("Managed policy applies.", {
@@ -206,7 +236,7 @@ const make = Effect.gen(function* () {
       lockedSettings: policy.summary.lockedSettings,
     });
   }
-  return policy;
+  return restrictToB3(policy);
 });
 
 // A single-executable server resolves packages on disk only through `require`.

@@ -86,7 +86,7 @@ export async function openUrlInPreview<E>(input: {
       url: input.url,
       viewport: defaults.viewport,
       profileId: input.profileId ?? defaults.profileId,
-      ...(runtime === undefined
+      ...(runtime !== "server"
         ? {}
         : { runtime, zoomFactor: defaults.zoomFactor, colorScheme: defaults.appearance }),
     },

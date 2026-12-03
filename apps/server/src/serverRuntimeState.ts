@@ -5,7 +5,11 @@ import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 
 import { writeFileStringAtomically } from "@t3tools/shared/atomicWrite";
-import { formatHostForUrl, isWildcardHost } from "@t3tools/shared/hostClassification";
+import {
+  formatHostForUrl,
+  isLocalLoopbackHost,
+  isWildcardHost,
+} from "@t3tools/shared/hostClassification";
 import packageJson from "../package.json" with { type: "json" };
 import type * as ServerConfig from "./config.ts";
 
@@ -202,6 +206,16 @@ export const readLiveServerRuntimeState = Effect.fn(
   "serverRuntimeState.readLiveServerRuntimeState",
 )((path: string) =>
   readPersistedServerRuntimeState(path).pipe(
-    Effect.map(Option.filter((state) => isProcessAlive(state.pid))),
+    Effect.map(
+      Option.filter((state) => {
+        if (!isProcessAlive(state.pid)) return false;
+        try {
+          const origin = new URL(state.origin);
+          return origin.protocol === "http:" && isLocalLoopbackHost(origin.hostname);
+        } catch {
+          return false;
+        }
+      }),
+    ),
   ),
 );

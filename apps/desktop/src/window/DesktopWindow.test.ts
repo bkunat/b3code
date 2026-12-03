@@ -587,35 +587,31 @@ describe("DesktopWindow", () => {
     );
   });
 
-  it.effect(
-    "opens and reopens the window without backend readiness when local execution is disabled",
-    () =>
-      Effect.gen(function* () {
-        const fakeWindow = makeFakeBrowserWindow();
-        const createCount = yield* Ref.make(0);
-        const mainWindow = yield* Ref.make<Option.Option<Electron.BrowserWindow>>(Option.none());
-        const layer = layerTest({
-          window: fakeWindow.window,
-          createCount,
-          mainWindow,
-          createdWindowOptions: [],
-          desktopSettings: {
-            ...DesktopAppSettings.DEFAULT_DESKTOP_SETTINGS,
-            localEnvironmentEnabled: false,
-          },
-        });
-        yield* Effect.gen(function* () {
-          const desktopWindow = yield* DesktopWindow.DesktopWindow;
-          yield* desktopWindow.createMainIfBackendReady;
-          assert.equal(yield* Ref.get(createCount), 1);
-          yield* Ref.set(mainWindow, Option.none());
-          yield* desktopWindow.activate;
-          assert.equal(yield* Ref.get(createCount), 2);
-          yield* Ref.set(mainWindow, Option.none());
-          yield* desktopWindow.dispatchMenuAction("new-thread");
-          assert.equal(yield* Ref.get(createCount), 3);
-        }).pipe(Effect.provide(layer));
-      }),
+  it.effect("waits for backend readiness even when upstream local execution was disabled", () =>
+    Effect.gen(function* () {
+      const fakeWindow = makeFakeBrowserWindow();
+      const createCount = yield* Ref.make(0);
+      const mainWindow = yield* Ref.make<Option.Option<Electron.BrowserWindow>>(Option.none());
+      const layer = layerTest({
+        window: fakeWindow.window,
+        createCount,
+        mainWindow,
+        createdWindowOptions: [],
+        desktopSettings: {
+          ...DesktopAppSettings.DEFAULT_DESKTOP_SETTINGS,
+          localEnvironmentEnabled: false,
+        },
+      });
+      yield* Effect.gen(function* () {
+        const desktopWindow = yield* DesktopWindow.DesktopWindow;
+        yield* desktopWindow.createMainIfBackendReady;
+        yield* desktopWindow.activate;
+        yield* desktopWindow.dispatchMenuAction("new-thread");
+        assert.equal(yield* Ref.get(createCount), 0);
+        yield* desktopWindow.handleBackendReady(new URL("http://127.0.0.1:3773"));
+        assert.equal(yield* Ref.get(createCount), 1);
+      }).pipe(Effect.provide(layer));
+    }),
   );
 
   it.effect.each(["before", "after"] as const)(
@@ -979,6 +975,7 @@ describe("DesktopWindow", () => {
 
       yield* Effect.gen(function* () {
         const windows = yield* DesktopWindow.DesktopWindow;
+        yield* windows.handleBackendReady(new URL("http://127.0.0.1:3773"));
         yield* windows.dispatchMenuAction("open-settings");
         assert.deepEqual(main.send.mock.calls, [["desktop:menu-action", "open-settings"]]);
         assert.equal(auxiliary.send.mock.calls.length, 0);
@@ -1107,6 +1104,11 @@ describe("DesktopWindow", () => {
         yield* Effect.gen(function* () {
           const windows = yield* DesktopWindow.DesktopWindow;
           const state = yield* DesktopState.DesktopState;
+          if (entry !== "backend ready") {
+            yield* Ref.set(mainWindow, Option.some(fake.window));
+            yield* windows.handleBackendReady(new URL("http://127.0.0.1:3773"));
+            yield* Ref.set(mainWindow, Option.none());
+          }
           const creation =
             entry === "backend ready"
               ? windows.handleBackendReady(new URL("http://127.0.0.1:3773"))
@@ -1790,7 +1792,7 @@ describe("DesktopWindow", () => {
           yield* desktopWindow.showConnectingSplash;
           assert.equal(yield* Ref.get(scenario.createCalls), 1);
           yield* TestClock.adjust("1 second");
-          assert.include(splashHtml(), "Connecting to WSL…");
+          assert.include(splashHtml(), "Starting B3 Code…");
           const initialLoads = splash.loadURL.mock.calls.length;
           yield* TestClock.adjust("1 second");
           assert.equal(splash.loadURL.mock.calls.length, initialLoads);
@@ -1811,7 +1813,7 @@ describe("DesktopWindow", () => {
           assert.include(splashHtml(), "Upgrading database (3 of 7)");
           yield* Ref.set(state.databaseMigrationProgress, null);
           yield* TestClock.adjust("1 second");
-          assert.include(splashHtml(), "Connecting to WSL…");
+          assert.include(splashHtml(), "Starting B3 Code…");
           assert.notInclude(splashHtml(), "Upgrading database");
 
           yield* desktopWindow.activate;

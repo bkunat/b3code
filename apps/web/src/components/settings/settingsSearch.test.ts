@@ -17,6 +17,7 @@ import {
   isSettingsSearchScopeAvailable,
   movedSettingsPath,
   searchSettings,
+  settingsForThisPlatform,
   settingsNavGroups,
   SETTINGS_NAV_LABELS,
   SETTINGS_SECTION_LABELS,
@@ -34,10 +35,10 @@ const ITEMS: ReadonlyArray<SettingsSearchItem> = [
     searchTerms: ["long lines in code previews"],
   },
   {
-    id: "network-access",
-    title: "Network access",
-    to: "/settings/access",
-    searchTerms: ["remote pairing backend"],
+    id: "terminal-access",
+    title: "Terminal access",
+    to: "/settings/general",
+    searchTerms: ["local shell process"],
   },
   {
     id: "providers",
@@ -60,8 +61,7 @@ const ITEMS: ReadonlyArray<SettingsSearchItem> = [
 describe("searchSettings", () => {
   it("matches titles, sections, and remembered setting details", () => {
     expect(searchSettings("word", ITEMS).map((item) => item.id)).toEqual(["word-wrap"]);
-    expect(searchSettings("network", ITEMS).map((item) => item.id)).toEqual(["network-access"]);
-    expect(searchSettings("sharing", ITEMS).map((item) => item.id)).toEqual(["network-access"]);
+    expect(searchSettings("terminal", ITEMS).map((item) => item.id)).toEqual(["terminal-access"]);
     expect(searchSettings("claude", ITEMS).map((item) => item.id)).toEqual(["providers"]);
     expect(searchSettings("long lines", ITEMS).map((item) => item.id)).toEqual(["word-wrap"]);
     const spanish = (message: string | Msg) =>
@@ -182,14 +182,9 @@ describe("searchSettings", () => {
   });
 
   it("matches query words across fields and ranks the strongest result first", () => {
-    expect(searchSettings("pairing remote", ITEMS).map((item) => item.id)).toEqual([
-      "network-access",
+    expect(searchSettings("terminal shell", ITEMS).map((item) => item.id)).toEqual([
+      "terminal-access",
     ]);
-    expect(
-      searchSettings("remote pairing")
-        .slice(0, 2)
-        .map((item) => item.id),
-    ).toEqual(["network-access", "connections-environment"]);
   });
 
   it("hides desktop-only settings from browser search", () => {
@@ -232,28 +227,36 @@ describe("searchSettings", () => {
     expect(available.map((item) => item.id).filter((id) => gatedIds.has(id))).toEqual([]);
   });
 
-  it("finds linked environments on a remote host without local maintenance access", () => {
-    const availability = {
-      hasCloudPublicConfig: false,
-      hasEnvironment: true,
-      hasProviderSettingsEnvironment: true,
-      canManageLocalBackend: false,
-      localEnvironmentDisabled: true,
-      isWslSettingsRowVisible: false,
-      hasThreadAutoSettlement: false,
-    };
-    const results = (hasPeerLinkHost: boolean) =>
-      searchSettings(
-        "linked environments",
-        filterAvailableSettingsSearchItems({ ...availability, hasPeerLinkHost }),
-      );
-    expect(results(false).map((item) => item.id)).not.toContain("linked-environments");
-    expect(results(true)).toContainEqual(
-      expect.objectContaining({
-        id: "linked-environments",
-        to: "/settings/connections",
-        targetId: "linked-environments",
-      }),
+  it("hides unsupported settings from the sidebar and command palette", () => {
+    const paths = ["/settings/connections", "/settings/access"];
+    for (const hasSecretProviders of [false, true]) {
+      const navPaths = settingsNavGroups(hasSecretProviders).flatMap((group) => group.paths);
+      expect(navPaths.filter((path) => paths.includes(path))).toEqual([]);
+    }
+    const items = settingsForThisPlatform(SETTINGS_SEARCH_ITEMS);
+    expect(items.filter((item) => paths.includes(item.to))).toEqual([]);
+    for (const id of [
+      "agent-browser-access",
+      "cli-command",
+      "device-sources",
+      "guest-links",
+      "linked-environments-beta",
+      "simlock-hosts",
+      "telemetry-export",
+      "update-track",
+    ]) {
+      expect(
+        items.some((item) => item.id === id),
+        id,
+      ).toBe(false);
+    }
+    expect(items.map((item) => item.id)).toEqual(
+      expect.arrayContaining([
+        "providers",
+        "browser-profiles",
+        "agent-device-access",
+        "scheduled-tasks",
+      ]),
     );
   });
 
@@ -350,16 +353,6 @@ describe("searchSettings", () => {
 });
 
 describe("settings search targets", () => {
-  it("requires an environment for the resolved telemetry export destination", () => {
-    const result = searchSettings("OpenTelemetry export").find(
-      (item) => item.id === "telemetry-export",
-    )!;
-    const target = getSettingsSearchTargetScope(result.targetId ?? result.id)!;
-    expect(isSettingsSearchScopeAvailable(target.scope, "all")).toBe(false);
-    expect(isSettingsSearchScopeAvailable(target.scope, "project")).toBe(false);
-    expect(isSettingsSearchScopeAvailable(target.scope, "environment")).toBe(true);
-  });
-
   it("keeps environment-wide settings out of project scopes", () => {
     const updates = getSettingsSearchTargetScope("provider-update-checks")!;
     expect(updates.scope).toBe("environment-defaults");

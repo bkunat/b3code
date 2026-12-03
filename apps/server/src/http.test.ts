@@ -1,3 +1,8 @@
+import {
+  B3_CLI_ROUTE_PREFIX,
+  B3_CLI_SESSION_PATH,
+  makeB3CliAuthorization,
+} from "./b3RuntimeIdentity.ts";
 import { expect, it } from "@effect/vitest";
 import { describe, vi } from "vite-plus/test";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
@@ -6,11 +11,13 @@ import * as NodeHttpServer from "@effect/platform-node/NodeHttpServer";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
+import * as Duration from "effect/Duration";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
 import * as Path from "effect/Path";
 import * as PlatformError from "effect/PlatformError";
 import * as Queue from "effect/Queue";
@@ -25,7 +32,7 @@ import {
   injectMcpAppThemeBootstrap,
   MCP_APP_MAX_HTML_BYTES,
 } from "@t3tools/shared/mcpApp";
-import { ORCHESTRATION_PROTOCOL_HEADER } from "@t3tools/contracts";
+import { AuthSessionId, ORCHESTRATION_PROTOCOL_HEADER } from "@t3tools/contracts";
 import {
   DESKTOP_READINESS_PROOF_PATH,
   isValidDesktopReadinessProof,
@@ -33,9 +40,213 @@ import {
 import { FILE_PREVIEW_SCROLL_SCRIPT } from "@t3tools/shared/htmlRender";
 
 import * as ServerConfig from "./config.ts";
+import * as EnvironmentAuth from "./auth/EnvironmentAuth.ts";
+import * as SessionStore from "./auth/SessionStore.ts";
 
 import { assetResponseHeaders, assetFileResponse, downloadContentDisposition } from "./http.ts";
 import * as ServerHttp from "./http.ts";
+
+describe("B3 HTTP authority", () => {
+  it("allows local desktop and browser hosts only", () => {
+    expect(ServerHttp.isLocalRequestAuthority({ host: "localhost:5173" })).toBe(true);
+    expect(ServerHttp.isLocalRequestAuthority({ host: "127.0.0.1:3773" })).toBe(true);
+    expect(ServerHttp.isLocalRequestAuthority({ host: "[::1]:3773" })).toBe(true);
+    expect(ServerHttp.isLocalRequestAuthority({ host: "mac.example.ts.net" })).toBe(false);
+    expect(ServerHttp.isLocalRequestAuthority({ host: "192.168.1.2:3773" })).toBe(false);
+    expect(ServerHttp.isLocalRequestAuthority({ host: "localhost:99999" })).toBe(false);
+    expect(
+      ServerHttp.isLocalRequestAuthority({
+        host: "127.0.0.1:3773",
+        "x-forwarded-for": "100.100.100.10",
+      }),
+    ).toBe(false);
+  });
+  it("rejects sharing auth routes before handlers and keeps local token exchange", async () => {
+    const removedPaths = [
+      "/api/auth/connect-devices/approve",
+      "/api/auth/connect-devices/revoke",
+      "/api/auth/pairing-token",
+      "/api/auth/pairing-links/revoke",
+    ] as const;
+    const handled: Array<string> = [];
+    const routes = Layer.effectDiscard(
+      Effect.gen(function* () {
+        const router = yield* HttpRouter.HttpRouter;
+        for (const path of [...removedPaths, "/oauth/token"] as const) {
+          yield* router.add(
+            "POST",
+            path,
+            Effect.sync(() => {
+              handled.push(path);
+              return HttpServerResponse.empty({ status: 204 });
+            }),
+          );
+        }
+      }),
+    ).pipe(Layer.provide(ServerHttp.layerB3RequestRestrictions));
+    const { handler, dispose } = HttpRouter.toWebHandler(routes, { disableLogger: true });
+    const post = (path: string) =>
+      handler(
+        new Request(`http://127.0.0.1:3773${path}`, {
+          method: "POST",
+          headers: { host: "127.0.0.1:3773", authorization: "Bearer test-token" },
+        }),
+      );
+    try {
+      for (const path of removedPaths) {
+        expect((await post(path)).status, path).toBe(404);
+      }
+      expect(handled).toEqual([]);
+      expect((await post("/oauth/token")).status).toBe(204);
+      expect(handled).toEqual(["/oauth/token"]);
+    } finally {
+      await dispose();
+    }
+  });
+  it.effect("unwraps B3 CLI requests only for the owner that sealed them", () =>
+    Effect.gen(function* () {
+      const owner = yield* makeB3CliAuthorization("first-launch");
+      const authorization = yield* owner.seal("local-test-bearer");
+      const handled: Array<string | undefined> = [];
+      const makeHandler = (ownerId: string) =>
+        Effect.acquireRelease(
+          Effect.sync(() =>
+            HttpRouter.toWebHandler(
+              HttpRouter.add("POST", "/mcp", (request) =>
+                Effect.sync(() => {
+                  handled.push(request.headers.authorization);
+                  return HttpServerResponse.empty({ status: 204 });
+                }),
+              ).pipe(
+                Layer.provide(
+                  Layer.merge(
+                    ServerHttp.layerB3CliRouting(ownerId),
+                    ServerHttp.layerB3RequestRestrictions,
+                  ),
+                ),
+              ),
+              { disableLogger: true },
+            ),
+          ),
+          ({ dispose }) => Effect.promise(dispose),
+        );
+      const first = yield* makeHandler("first-launch");
+      const replacement = yield* makeHandler("next-launch");
+      const post = (application: typeof first, credential: string) =>
+        Effect.promise(() =>
+          application.handler(
+            new Request(`http://127.0.0.1:3773${B3_CLI_ROUTE_PREFIX}/mcp`, {
+              method: "POST",
+              headers: { host: "127.0.0.1:3773", authorization: credential },
+            }),
+          ),
+        );
+
+      expect(authorization).toMatch(/^B3-CLI /);
+      expect(authorization).not.toContain("local-test-bearer");
+      expect((yield* post(first, authorization)).status).toBe(204);
+      expect((yield* post(replacement, authorization)).status).toBe(401);
+      expect((yield* post(first, "Bearer local-test-bearer")).status).toBe(401);
+      expect(handled).toEqual(["Bearer local-test-bearer"]);
+    }),
+  );
+  it.effect("issues and revokes short-lived CLI sessions only through launch authorization", () =>
+    Effect.gen(function* () {
+      const launch = "launch-session-test";
+      const authorization = yield* makeB3CliAuthorization(launch);
+      const wrongLaunch = yield* makeB3CliAuthorization("other-launch");
+      const issuedTtls: Array<number> = [];
+      const revoked: Array<AuthSessionId> = [];
+      const sessionId = AuthSessionId.make("test-cli-session");
+      const session = {
+        sessionId,
+        token: "test-session-bearer",
+        expiresAt: DateTime.toUtc(yield* DateTime.now),
+        method: "bearer-access-token" as const,
+        subject: "cli",
+        client: { deviceType: "bot" as const },
+        scopes: [],
+      };
+      const issue = (ttl: Duration.Duration | undefined) =>
+        Effect.sync(() => {
+          issuedTtls.push(ttl === undefined ? Infinity : Duration.toMillis(ttl));
+          return session;
+        });
+
+      const app = yield* Effect.acquireRelease(
+        Effect.sync(() =>
+          HttpRouter.toWebHandler(
+            ServerHttp.layerB3CliSessions(launch).pipe(
+              Layer.provide(
+                Layer.merge(
+                  ServerHttp.layerB3CliRouting(launch),
+                  ServerHttp.layerB3RequestRestrictions,
+                ),
+              ),
+              Layer.provideMerge(
+                Layer.merge(
+                  Layer.mock(EnvironmentAuth.EnvironmentAuth)({
+                    issueSession: (input) => issue(input?.ttl),
+                    issueMcpClientSession: (input) => issue(input.ttl),
+                    revokeSession: (id) =>
+                      Effect.sync(() => {
+                        revoked.push(id);
+                        return true;
+                      }),
+                  }),
+                  Layer.mock(SessionStore.SessionStore)({
+                    cookieName: "test-cookie",
+                    legacyCookieName: undefined,
+                    verify: () => Effect.succeed(session),
+                  }),
+                ),
+              ),
+            ),
+            { disableLogger: true },
+          ),
+        ),
+        ({ dispose }) => Effect.promise(dispose),
+      );
+      const send = (method: string, credential?: string) =>
+        Effect.promise(() =>
+          app.handler(
+            new Request(`http://127.0.0.1:3773${B3_CLI_SESSION_PATH}`, {
+              method,
+              headers: {
+                host: "127.0.0.1:3773",
+                ...(credential === undefined ? {} : { authorization: credential }),
+              },
+            }),
+          ),
+        );
+      const grant = '{"kind":"environment","scopes":[]}';
+      expect((yield* send("POST")).status).toBe(401);
+      expect((yield* send("POST", yield* wrongLaunch.seal(grant, "issue"))).status).toBe(401);
+      expect((yield* send("POST", yield* authorization.seal(grant))).status).toBe(401);
+      expect(issuedTtls).toEqual([]);
+      const response = yield* send("POST", yield* authorization.seal(grant, "issue"));
+      expect(response.status).toBe(200);
+      expect(response.headers.get("cache-control")).toBe("no-store");
+      const sealed = yield* Effect.promise(() => response.text());
+      expect(sealed).not.toContain(session.token);
+      expect(yield* authorization.open(sealed)).toEqual(Option.some(session.token));
+      expect((yield* send("DELETE", yield* wrongLaunch.seal(session.token))).status).toBe(401);
+      expect(revoked).toEqual([]);
+      expect((yield* send("DELETE", sealed)).status).toBe(204);
+      expect(revoked).toEqual([sessionId]);
+      expect(
+        (yield* send(
+          "POST",
+          yield* authorization.seal('{"kind":"mcp","label":"workflow"}', "issue"),
+        )).status,
+      ).toBe(200);
+      expect(issuedTtls).toEqual([
+        Duration.toMillis(Duration.minutes(2)),
+        Duration.toMillis(Duration.hours(8)),
+      ]);
+    }),
+  );
+});
 
 describe("MCP app asset responses", () => {
   it.effect(

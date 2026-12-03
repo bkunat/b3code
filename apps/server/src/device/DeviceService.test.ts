@@ -2,26 +2,23 @@ import { describe, expect, it } from "@effect/vitest";
 import {
   DEFAULT_SERVER_SETTINGS,
   DeviceBootError,
-  DeviceError,
   DeviceId,
+  EasDeviceHostConfig,
+  SimlockDeviceHostConfig,
   DeviceOperationError,
   LOCAL_DEVICE_HOST_ID,
   ThreadId,
   type DeviceSummary,
-  type ServerSettings as Settings,
-  type SshDeviceHostConfig,
+  SshDeviceHostConfig,
 } from "@t3tools/contracts";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
-import * as NetService from "@t3tools/shared/Net";
-import { SshCommandError } from "@t3tools/ssh/errors";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as Deferred from "effect/Deferred";
 import * as Duration from "effect/Duration";
 import * as Fiber from "effect/Fiber";
 import * as FileSystem from "effect/FileSystem";
-import * as SecretResolver from "@t3tools/secret-provider-core/server/SecretResolver";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as PlatformError from "effect/PlatformError";
@@ -29,7 +26,6 @@ import * as PubSub from "effect/PubSub";
 import * as Queue from "effect/Queue";
 import * as Ref from "effect/Ref";
 import * as Schema from "effect/Schema";
-import * as Sink from "effect/Sink";
 import * as Stream from "effect/Stream";
 import * as TestClock from "effect/testing/TestClock";
 import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
@@ -42,7 +38,6 @@ import { makeDeviceHubOperations } from "./DeviceHubOperations.ts";
 import { NodeRuntimeUnavailableError } from "@t3tools/shared/nodeRuntime";
 
 import * as DeviceService from "./DeviceService.ts";
-import * as SshDeviceHost from "./SshDeviceHost.ts";
 import { agentDeviceSession, releaseAgentDeviceSession } from "./AgentDeviceTarget.ts";
 import { ensureDeviceHub } from "./DeviceToolchain.ts";
 
@@ -539,61 +534,6 @@ describe("device setup consent", () => {
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
   );
 
-  it.effect.each([
-    {
-      name: "a Windows host",
-      exitCode: 1,
-      stderr: "private diagnostics",
-      expected:
-        "Connected over SSH, but this host runs Windows, and SSH device hosts currently need macOS or Linux. To use this machine's devices, run T3 Code on it and connect to that environment.",
-    },
-    {
-      name: "a Windows host returning 9009",
-      exitCode: 9009,
-      stderr: "private diagnostics",
-      expected:
-        "Connected over SSH, but this host runs Windows, and SSH device hosts currently need macOS or Linux. To use this machine's devices, run T3 Code on it and connect to that environment.",
-    },
-    {
-      name: "missing Node on a Windows host with a POSIX shell",
-      exitCode: 1,
-      stderr: "private diagnostics\nNode is missing from the non-interactive SSH PATH",
-      expected:
-        "Connected over SSH, but Node is not on this host's PATH for non-interactive SSH commands.",
-    },
-  ])(
-    "reports SSH probe failure on $name through readiness and host status",
-    ({ exitCode, stderr, expected }) =>
-      Effect.gen(function* () {
-        const failure = new DeviceHost.DeviceHostError({
-          hostId: LOCAL_DEVICE_HOST_ID,
-          step: "probe",
-          cause: new SshDeviceHost.SshWindowsHostError({
-            cause: new SshCommandError({
-              command: ["ssh", "private arguments"],
-              exitCode,
-              stderr,
-              message: "private diagnostics",
-            }),
-          }),
-        });
-        const { service, settings } = yield* fixture(Effect.void, undefined, false, failure);
-        yield* Ref.update(settings, (current) => ({
-          ...current,
-          enableDeviceSupport: true,
-          enableAgentDeviceAccess: true,
-        }));
-        for (const readiness of [service.readiness(), service.agentReadinessIfSupported()]) {
-          const error = yield* readiness.pipe(Effect.flip);
-          expect(error).toMatchObject({ reason: expected, cause: failure });
-          expect((yield* service.state).hostStatuses[LOCAL_DEVICE_HOST_ID]).toEqual({
-            status: "failed",
-            detail: expected,
-          });
-        }
-      }),
-  );
-
   it.effect("listing and provider startup do not start helpers before consent", () =>
     Effect.gen(function* () {
       const { service, starts, requests } = yield* fixture();
@@ -767,132 +707,6 @@ describe("device setup consent", () => {
     }),
   );
 });
-
-const layerSecretResolver = Layer.succeed(SecretResolver.SecretResolver, {
-  label: (provider) => Effect.succeed(provider),
-  read: (references) => Effect.succeed(references.map(() => undefined)),
-  invalidate: () => Effect.void,
-});
-
-const WINDOWS_HOST_GUIDANCE = new SshDeviceHost.SshWindowsHostError({ cause: null }).message;
-
-it.effect.each([
-  {
-    name: "Windows exit 1",
-    exitCode: 1,
-    stderr: "private SSH diagnostics",
-    reason: WINDOWS_HOST_GUIDANCE,
-  },
-  {
-    name: "Windows exit 9009",
-    exitCode: 9009,
-    stderr: "private SSH diagnostics",
-    reason: WINDOWS_HOST_GUIDANCE,
-  },
-  {
-    name: "Node older than 22.12",
-    exitCode: 1,
-    stderr: "private SSH diagnostics\nNode 22.12 or newer is required on the device host.",
-    reason:
-      "Connected over SSH, but this host's Node is older than 22.12. Install Node 22.12 or newer.",
-  },
-  {
-    name: "missing npm",
-    exitCode: 1,
-    stderr: "private SSH diagnostics\nnpm is missing from the non-interactive SSH PATH.",
-    reason:
-      "Connected over SSH, but npm is not on this host's PATH for non-interactive SSH commands.",
-  },
-  {
-    name: "untrusted host key",
-    exitCode: 255,
-    stderr: "Host key verification failed.\r\n",
-    reason:
-      "SSH encountered an untrusted host key while connecting to probe.test from the machine running this T3 Code server. Connect once with ssh from there to identify the host and verify its key before accepting it.",
-  },
-  {
-    name: "unrecognized SSH failure",
-    exitCode: 255,
-    stderr: "private SSH diagnostics",
-    reason: "Could not connect to this host over SSH.",
-  },
-])("Test connection preserves $name guidance across the wire", ({ exitCode, stderr, reason }) =>
-  Effect.gen(function* () {
-    const { host } = yield* fixture();
-    const service = yield* DeviceService.make.pipe(
-      Effect.provideService(DeviceHost.DeviceHost, host),
-      Effect.provideService(ProcessRunner.ProcessRunner, {
-        run: () => Effect.die("Testing SSH does not install local tools"),
-      }),
-      Effect.provideService(
-        HttpClient.HttpClient,
-        HttpClient.make(() => Effect.die("Testing SSH makes no hub requests")),
-      ),
-      Effect.provideService(
-        ChildProcessSpawner.ChildProcessSpawner,
-        ChildProcessSpawner.make((command) => {
-          if (command._tag !== "StandardCommand") return Effect.die("Unexpected command");
-          const config = command.args.includes("-G");
-          const windows = command.args.includes("echo %OS% $env:OS");
-          return Effect.succeed(
-            ChildProcessSpawner.makeHandle({
-              pid: ChildProcessSpawner.ProcessId(123),
-              stdout: Stream.make(
-                new TextEncoder().encode(
-                  config ? "hostname 192.0.2.1\nport 22\n" : windows ? "Windows_NT\r\n" : "",
-                ),
-              ),
-              stderr: Stream.make(new TextEncoder().encode(stderr)),
-              all: Stream.empty,
-              exitCode: Effect.succeed(
-                ChildProcessSpawner.ExitCode(config || windows ? 0 : exitCode),
-              ),
-              exitStatus: Effect.succeed({
-                _tag: "Exited",
-                code: ChildProcessSpawner.ExitCode(config || windows ? 0 : exitCode),
-              }),
-              isRunning: Effect.succeed(false),
-              kill: () => Effect.void,
-              stdin: Sink.drain,
-              getInputFd: () => Sink.drain,
-              getOutputFd: () => Stream.empty,
-              unref: Effect.succeed(Effect.void),
-            }),
-          );
-        }),
-      ),
-    );
-    const error = yield* service
-      .testHost({
-        kind: "ssh",
-        id: "probe",
-        label: "Probe test",
-        target: "probe.test",
-        port: 2222,
-      })
-      .pipe(Effect.flip);
-    expect(error).toMatchObject({
-      _tag: "DeviceHostUnavailableError",
-      hostId: "probe",
-      hostLabel: "Probe test",
-      reason,
-    });
-    const codec = Schema.fromJsonString(DeviceError);
-    const decoded = yield* Schema.decodeEffect(codec)(yield* Schema.encodeEffect(codec)(error));
-    expect(decoded.message).toBe(`Probe test is unavailable: ${reason}`);
-    expect(decoded.message).not.toContain("private SSH diagnostics");
-  }).pipe(
-    Effect.provide(
-      Layer.mergeAll(
-        ServerSettings.layerTest(),
-        layerSecretResolver,
-        ServerConfig.layerTest(process.cwd(), { prefix: "t3-device-probe-" }),
-        NodeCrypto.layer,
-        NetService.layer,
-      ).pipe(Layer.provideMerge(NodeServices.layer)),
-    ),
-  ),
-);
 
 it.effect("publishes boot progress and does not restore sessions after support is disabled", () =>
   Effect.gen(function* () {
@@ -1879,123 +1693,6 @@ it.effect("failed manual installation leaves lifecycle state unchanged and can b
   }),
 );
 
-it.effect("reconciles SSH host settings without publishing no-op changes", () =>
-  Effect.gen(function* () {
-    const fs = yield* FileSystem.FileSystem;
-    const baseDir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-device-reconcile-" });
-    const settings = yield* ServerSettings.ServerSettingsService;
-    // Each change is acknowledged after reconciliation consumed it, so no-ops are observable.
-    const changes = yield* Queue.unbounded<{ value: Settings; done: Deferred.Deferred<void> }>();
-    const removedFiles: string[] = [];
-    const localHost: DeviceHost.DeviceHost["Service"] = {
-      id: LOCAL_DEVICE_HOST_ID,
-      label: "This machine",
-      summary: Effect.succeed({
-        id: LOCAL_DEVICE_HOST_ID,
-        label: "Local",
-        kind: "local",
-        platforms: [],
-        hubInstalled: false,
-        agentDeviceInstalled: false,
-      }),
-      platformAvailability: (platform) => Effect.succeed({ platform, available: false }),
-      current: Effect.succeed(null),
-      ensureReady: () => Effect.die("Unexpected device launch"),
-      ensureAgentReady: () => Effect.die("Unexpected agent launch"),
-      stop: Effect.void,
-      stopAgent: Effect.void,
-    };
-    const service = yield* DeviceService.make.pipe(
-      Effect.provideService(DeviceHost.DeviceHost, localHost),
-      Effect.provideService(ServerSettings.ServerSettingsService, {
-        ...settings,
-        subscribeChanges: Effect.succeed(
-          Stream.fromQueue(changes).pipe(
-            Stream.flatMap(({ value, done }) =>
-              Stream.make(value).pipe(
-                Stream.concat(
-                  Stream.fromEffect(Deferred.succeed(done, undefined)).pipe(Stream.drain),
-                ),
-              ),
-            ),
-          ),
-        ),
-      }),
-      Effect.provideService(
-        FileSystem.FileSystem,
-        FileSystem.makeNoop({
-          remove: (file) => Effect.sync(() => void removedFiles.push(file)),
-        }),
-      ),
-      Effect.provideService(ProcessRunner.ProcessRunner, {
-        run: () => Effect.die("Unexpected helper launch"),
-      }),
-      Effect.provideService(
-        HttpClient.HttpClient,
-        HttpClient.make(() => Effect.die("Unexpected HTTP request")),
-      ),
-      Effect.provideService(
-        ChildProcessSpawner.ChildProcessSpawner,
-        ChildProcessSpawner.make(() =>
-          Effect.succeed(
-            ChildProcessSpawner.makeHandle({
-              pid: ChildProcessSpawner.ProcessId(123),
-              stdout: Stream.make(new TextEncoder().encode("hostname 192.0.2.1\nport 22\n")),
-              stderr: Stream.empty,
-              all: Stream.empty,
-              exitCode: Effect.succeed(ChildProcessSpawner.ExitCode(0)),
-              exitStatus: Effect.succeed({ _tag: "Exited", code: ChildProcessSpawner.ExitCode(0) }),
-              isRunning: Effect.succeed(false),
-              kill: () => Effect.void,
-              stdin: Sink.drain,
-              getInputFd: () => Sink.drain,
-              getOutputFd: () => Stream.empty,
-              unref: Effect.succeed(Effect.void),
-            }),
-          ),
-        ),
-      ),
-      Effect.provide(Layer.mergeAll(ServerConfig.layerTest(baseDir, baseDir), NetService.layer)),
-    );
-    const update = Effect.fnUntraced(function* (deviceHosts: ReadonlyArray<SshDeviceHostConfig>) {
-      const value = yield* settings.updateSettings({ deviceHosts: [...deviceHosts] });
-      const done = yield* Deferred.make<void>();
-      yield* Queue.offer(changes, { value, done });
-      yield* Deferred.await(done);
-      return yield* service.state;
-    });
-
-    const initial = yield* service.state;
-    expect(yield* update([])).toEqual(initial);
-
-    const host: SshDeviceHostConfig = {
-      kind: "ssh",
-      id: "remote",
-      label: "Remote",
-      target: "remote-fixture",
-    };
-    const added = yield* update([host]);
-    expect(added.hosts.map((entry) => entry.id)).toEqual([LOCAL_DEVICE_HOST_ID, host.id]);
-    expect(yield* update([{ ...host }])).toEqual(added);
-
-    yield* service.setHostStatus(host.id, { status: "failed", detail: "stale" });
-    const removed = yield* update([]);
-    expect(removed.hosts.map((entry) => entry.id)).toEqual([LOCAL_DEVICE_HOST_ID]);
-    expect(removed.hostStatuses[host.id]).toBeUndefined();
-    expect(removedFiles).toHaveLength(1);
-  }).pipe(
-    Effect.scoped,
-    Effect.provide(
-      Layer.mergeAll(
-        ServerSettings.layerTest(),
-        layerSecretResolver,
-        NodeServices.layer,
-        NodeCrypto.layer,
-      ),
-    ),
-  ),
-);
-
 it.effect.each(["exit", "missing"] as const)(
   "a failed tool update reports a safe %s failure",
   (failure) =>
@@ -2067,10 +1764,8 @@ it.effect.each(["exit", "missing"] as const)(
       Effect.provide(
         Layer.mergeAll(
           ServerSettings.layerTest({ enableDeviceSupport: true }),
-          layerSecretResolver,
           ServerConfig.layerTest(process.cwd(), { prefix: "t3-device-update-" }),
           NodeCrypto.layer,
-          NetService.layer,
         ).pipe(Layer.provideMerge(NodeServices.layer)),
       ),
     ),
@@ -2528,3 +2223,68 @@ describe("locating a device id across hosts", () => {
     ),
   );
 });
+
+const decodeSshDeviceHostConfig = Schema.decodeUnknownSync(SshDeviceHostConfig);
+const decodeEasDeviceHostConfig = Schema.decodeUnknownSync(EasDeviceHostConfig);
+const decodeSimlockDeviceHostConfig = Schema.decodeUnknownSync(SimlockDeviceHostConfig);
+it.effect("the runtime only exposes the local host, even with legacy remote hosts enabled", () =>
+  Effect.gen(function* () {
+    const { host } = yield* fixture();
+    const sshHost = decodeSshDeviceHostConfig({
+      id: "ssh-mac",
+      label: "Old Mac",
+      target: "mac.example.test",
+    });
+    const easHost = decodeEasDeviceHostConfig({
+      kind: "eas",
+      id: "eas",
+      label: "Expo",
+    });
+    const simlockHost = decodeSimlockDeviceHostConfig({
+      kind: "simlock",
+      id: "simlock",
+      label: "Pool",
+      gatewayUrl: "https://pool.example.test",
+    });
+    const devices = yield* DeviceService.make.pipe(
+      Effect.provideService(DeviceHost.DeviceHost, host),
+      Effect.provide(
+        ServerSettings.layerTest({
+          enableDeviceSupport: true,
+          enableAgentDeviceAccess: true,
+          deviceHosts: [sshHost],
+          easDeviceHosts: [easHost],
+          simlockDeviceHosts: [simlockHost],
+          simlockDeviceHostsEnabled: true,
+        }),
+      ),
+    );
+    expect((yield* devices.state).hosts.map(({ id }) => id)).toEqual([LOCAL_DEVICE_HOST_ID]);
+    expect((yield* devices.testHost(sshHost).pipe(Effect.flip))._tag).toBe(
+      "DeviceHostUnavailableError",
+    );
+    expect((yield* devices.easAccount({ hostId: easHost.id }).pipe(Effect.flip))._tag).toBe(
+      "DeviceEasAccountError",
+    );
+    expect(
+      (yield* devices.simlockIdentity({ hostId: simlockHost.id }).pipe(Effect.flip))._tag,
+    ).toBe("DeviceSimlockIdentityError");
+    for (const { id } of [sshHost, easHost, simlockHost]) {
+      const failure = yield* devices
+        .agentTarget({
+          threadId: ThreadId.make("local-only"),
+          deviceId: DeviceId.make("simulator"),
+          hostId: id,
+        })
+        .pipe(Effect.flip);
+      expect(failure._tag).toBe("DeviceHostUnavailableError");
+    }
+  }).pipe(
+    Effect.provide(
+      Layer.mergeAll(
+        ServerConfig.layerTest(process.cwd(), { prefix: "b3-local-device-" }),
+        Layer.mock(ProcessRunner.ProcessRunner)({}),
+      ).pipe(Layer.provideMerge(Layer.merge(NodeServices.layer, NodeCrypto.layer))),
+    ),
+  ),
+);

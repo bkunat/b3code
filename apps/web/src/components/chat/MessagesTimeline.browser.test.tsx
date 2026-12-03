@@ -2167,6 +2167,7 @@ describe("MessagesTimeline citations", () => {
       ],
       { onCiteAssistantText: () => true },
     );
+    await expect.element(page.getByRole("heading", { name: "B3 Code" })).toBeInTheDocument();
     await expect.element(screen.getByText(text)).toHaveStyle({ pointerEvents: "auto" });
     await userEvent.tripleClick(screen.getByText(text));
     await expect
@@ -2190,6 +2191,7 @@ describe("MessagesTimeline citations", () => {
       // The test router mounts route content without StrictMode's effect replay.
       { router: false },
     );
+    await expect.element(page.getByRole("heading", { name: "B3 Code" })).toBeInTheDocument();
     // StrictMode replays effect cleanups on mount; the activation must survive them.
     await vi.waitFor(() =>
       expect(document.querySelector("[data-citation-highlighted]")?.textContent).toContain(

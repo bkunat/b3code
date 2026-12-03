@@ -1,14 +1,21 @@
+import {
+  B3_CLI_ROUTE_PREFIX,
+  B3_CLI_SESSION_PATH,
+  B3_RUNTIME_PROOF_PATH,
+  makeB3CliAuthorization,
+} from "../b3RuntimeIdentity.ts";
+import { FetchHttpClient } from "effect/http";
+import { testB3Owner, withB3ProofFixture } from "../testUtils/b3RuntimeProof.ts";
 // @effect-diagnostics nodeBuiltinImport:off -- Junction fixtures work without symlink privileges on Windows.
 import * as NodeFSP from "node:fs/promises";
 
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, it } from "@effect/vitest";
-import { AuthSessionId, ProjectId, RunId, ThreadId } from "@t3tools/contracts";
+import { OrchestratorMcpThreadWaitResult, ProjectId, RunId, ThreadId } from "@t3tools/contracts";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as NetService from "@t3tools/shared/Net";
 import * as ConfigProvider from "effect/ConfigProvider";
-import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
 import * as FileSystem from "effect/FileSystem";
@@ -18,7 +25,7 @@ import * as Path from "effect/Path";
 import { ChildProcess, ChildProcessSpawner } from "effect/process";
 import * as TestClock from "effect/testing/TestClock";
 import * as TestConsole from "effect/testing/TestConsole";
-import { CliError, Command } from "effect/cli";
+import { CliError, Command, GlobalFlag } from "effect/cli";
 import { vi } from "vite-plus/test";
 
 import * as McpBridge from "../mcp/AcpMcpStdioBridge.ts";
@@ -36,23 +43,15 @@ import {
   type ThreadTools,
   titleFromMessage,
   waitForRun,
+  withThreadTools,
 } from "./thread.ts";
 
-vi.mock("../auth/EnvironmentAuth.ts", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("../auth/EnvironmentAuth.ts")>();
-  return {
-    ...actual,
-    layerRuntime: Layer.mock(actual.EnvironmentAuth)({
-      issueMcpClientSession: () =>
-        Effect.map(DateTime.now, (expiresAt) => ({
-          sessionId: AuthSessionId.make("test-session"),
-          token: "synthetic-token",
-          expiresAt,
-        })),
-      revokeSession: () => Effect.succeed(true),
-    }),
-  };
-});
+const layerB3ProofFixture = Layer.succeed(
+  FetchHttpClient.Fetch,
+  withB3ProofFixture(async () => {
+    throw new Error("Unexpected HTTP request");
+  }),
+);
 
 const threadId = ThreadId.make("thread-1");
 const runId = RunId.make("run-1");
@@ -64,10 +63,13 @@ it.effect("list includes delegated threads across pages and still leaves out sub
     const baseDir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-thread-list-" });
     yield* persistServerRuntimeState({
       path: path.join(baseDir, "userdata", "server-runtime.json"),
-      state: yield* makePersistedServerRuntimeState({
-        config: { host: "127.0.0.1", devUrl: undefined },
-        port: 3_773,
-      }),
+      state: {
+        ...(yield* makePersistedServerRuntimeState({
+          config: { host: "127.0.0.1", devUrl: undefined },
+          port: 3_773,
+        })),
+        ownerId: testB3Owner,
+      },
     });
     const projectId = ProjectId.make("project-1");
     const item = (id: string) => ({
@@ -148,6 +150,7 @@ it.effect("list includes delegated threads across pages and still leaves out sub
         NodeServices.layer,
         NodeCrypto.layer,
         NetService.layer,
+        layerB3ProofFixture,
         ConfigProvider.layer(ConfigProvider.fromEnv({ env: { T3CODE_PORT: "3773" } })),
       ),
     ),
@@ -207,10 +210,13 @@ it.effect(
       ];
       yield* persistServerRuntimeState({
         path: path.join(baseDir, "userdata", "server-runtime.json"),
-        state: yield* makePersistedServerRuntimeState({
-          config: { host: "127.0.0.1", devUrl: undefined },
-          port: 3_773,
-        }),
+        state: {
+          ...(yield* makePersistedServerRuntimeState({
+            config: { host: "127.0.0.1", devUrl: undefined },
+            port: 3_773,
+          })),
+          ownerId: testB3Owner,
+        },
       });
       using _session = vi.spyOn(McpBridge, "mcpToolSession").mockReturnValue(
         Effect.succeed({
@@ -287,10 +293,158 @@ it.effect(
           NodeServices.layer,
           NodeCrypto.layer,
           NetService.layer,
+          layerB3ProofFixture,
           ConfigProvider.layer(ConfigProvider.fromEnv({ env: { T3CODE_PORT: "3773" } })),
         ),
       ),
     ),
+);
+
+it.effect("seals the MCP credential before contacting a port that changed owners", () =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem;
+    const path = yield* Path.Path;
+    const baseDir = yield* fs.makeTempDirectoryScoped({ prefix: "b3-thread-replaced-owner-" });
+    yield* persistServerRuntimeState({
+      path: path.join(baseDir, "userdata", "server-runtime.json"),
+      state: {
+        ...(yield* makePersistedServerRuntimeState({
+          config: { host: "127.0.0.1", devUrl: undefined },
+          port: 3773,
+        })),
+        ownerId: testB3Owner,
+      },
+    });
+    const replacement = yield* makeB3CliAuthorization("replacement-owner");
+    const requests: Array<{ path: string; authorization: string | undefined }> = [];
+    const fetch = withB3ProofFixture(async (input, init) => {
+      const url = new URL(input instanceof Request ? input.url : String(input));
+      const authorization = new Headers(init?.headers).get("authorization");
+      requests.push({ path: url.pathname, authorization: authorization ?? undefined });
+      assert.include(authorization ?? "", "B3-CLI ");
+      assert.notInclude(authorization ?? "", "synthetic-token");
+      return new Response(null, { status: 404 });
+    });
+    yield* Command.runWith(threadCommand, { version: "0.0.0" })([
+      "list",
+      "--base-dir",
+      baseDir,
+    ]).pipe(Effect.provideService(FetchHttpClient.Fetch, fetch), Effect.flip);
+    assert.deepEqual(
+      requests.map(({ path }) => path),
+      [`${B3_CLI_ROUTE_PREFIX}/mcp`],
+    );
+    const opened = yield* replacement.open(requests[0]?.authorization);
+    assert.equal(opened._tag, "None");
+    assert.isFalse(yield* fs.exists(path.join(baseDir, "userdata", "statev2.sqlite")));
+  }).pipe(
+    Effect.scoped,
+    Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer, NetService.layer)),
+  ),
+);
+
+it.effect("renews the bound MCP session before an extended wait reaches its original expiry", () =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem;
+    const path = yield* Path.Path;
+    const baseDir = yield* fs.makeTempDirectoryScoped({ prefix: "b3-thread-renewal-" });
+    yield* persistServerRuntimeState({
+      path: path.join(baseDir, "userdata", "server-runtime.json"),
+      state: {
+        ...(yield* makePersistedServerRuntimeState({
+          config: { host: "127.0.0.1", devUrl: undefined },
+          port: 3773,
+        })),
+        ownerId: testB3Owner,
+      },
+    });
+
+    const events: string[] = [];
+    const credentials: string[] = [];
+    let issued = 0;
+    const backend = withB3ProofFixture(async (input, init) => {
+      assert.equal(new URL(String(input)).pathname, `${B3_CLI_ROUTE_PREFIX}/mcp`);
+      const headers = new Headers(init?.headers);
+      const id = headers.get("mcp-session-id");
+      const authorization = headers.get("authorization") ?? "";
+      if (init?.method === "DELETE") {
+        assert.equal(authorization, credentials[Number(id) - 1]);
+        events.push(`close ${id}`);
+        return new Response(null, { status: 204 });
+      }
+      const request = JSON.parse(String(init?.body));
+      if (request.method === "initialize") {
+        assert.include(authorization, "B3-CLI ");
+        credentials.push(authorization);
+        events.push(`open ${issued}`);
+        return Response.json(
+          { jsonrpc: "2.0", id: request.id, result: { protocolVersion: "2025-06-18" } },
+          { headers: { "mcp-session-id": String(issued) } },
+        );
+      }
+      assert.equal(authorization, credentials[Number(id) - 1]);
+      if (request.method === "notifications/initialized")
+        return new Response(null, { status: 202 });
+      assert.equal(request.params.name, "t3_thread_wait");
+      events.push(`wait ${id}`);
+      return Response.json({
+        jsonrpc: "2.0",
+        id: request.id,
+        result: { structuredContent: { threadId, runId, status: "running", timedOut: true } },
+      });
+    });
+    const fetch: typeof globalThis.fetch = async (input, init) => {
+      const url = new URL(input instanceof Request ? input.url : String(input));
+      if (url.pathname === B3_RUNTIME_PROOF_PATH) events.push("prove");
+      if (url.pathname === B3_CLI_SESSION_PATH && init?.method === "POST") {
+        events.push(`issue ${++issued}`);
+      }
+      if (url.pathname === B3_CLI_SESSION_PATH && init?.method === "DELETE") {
+        const authorization = new Headers(init.headers).get("authorization") ?? "";
+        events.push(`revoke ${credentials.indexOf(authorization) + 1}`);
+      }
+      return backend(input, init);
+    };
+
+    yield* withThreadTools({ baseDir: Option.some(baseDir), json: true }, (tools) =>
+      Effect.gen(function* () {
+        const wait = tools.call(
+          "t3_thread_wait",
+          { threadId, runId },
+          OrchestratorMcpThreadWaitResult,
+        );
+        yield* wait;
+        yield* TestClock.adjust("7 hours");
+        yield* wait;
+        yield* TestClock.adjust("59 minutes");
+        yield* wait;
+        yield* TestClock.adjust("2 minutes");
+        yield* wait;
+      }),
+    ).pipe(
+      Effect.provideService(GlobalFlag.LogLevel, Option.none()),
+      Effect.provideService(FetchHttpClient.Fetch, fetch),
+    );
+
+    assert.deepEqual(events, [
+      "prove",
+      "issue 1",
+      "open 1",
+      "wait 1",
+      "wait 1",
+      "issue 2",
+      "open 2",
+      "close 1",
+      "revoke 1",
+      "wait 2",
+      "wait 2",
+      "close 2",
+      "revoke 2",
+    ]);
+  }).pipe(
+    Effect.scoped,
+    Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer, NetService.layer)),
+  ),
 );
 
 it.effect("does not sign in to whatever took over a dead server's port", () =>
@@ -326,6 +480,7 @@ it.effect("does not sign in to whatever took over a dead server's port", () =>
         NodeServices.layer,
         NodeCrypto.layer,
         NetService.layer,
+        layerB3ProofFixture,
         ConfigProvider.layer(ConfigProvider.fromEnv({ env: { T3CODE_PORT: "3773" } })),
       ),
     ),
@@ -760,6 +915,7 @@ it.effect("show rejects a negative --messages before reaching the server", () =>
         NodeServices.layer,
         NodeCrypto.layer,
         NetService.layer,
+        layerB3ProofFixture,
         ConfigProvider.layer(ConfigProvider.fromEnv({ env: { T3CODE_PORT: "3773" } })),
       ),
     ),

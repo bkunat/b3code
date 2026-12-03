@@ -71,11 +71,22 @@ describe("buildThreadActionMenuItems", () => {
       ...baseState,
       isRunning: true,
       canTurnIntoProject: true,
-      canContinueElsewhere: true,
+      canMoveWorkspace: true,
     });
     expect(items.find((item) => item.id === "archive")?.disabled).toBe(true);
     expect(items.find((item) => item.id === "turn-into-project")?.disabled).toBe(true);
-    expect(items.find((item) => item.id === "continue-elsewhere")?.disabled).toBe(true);
+    expect(items.find((item) => item.id === "move-workspace")?.disabled).toBe(true);
+  });
+
+  it("omits remote actions even when a stored thread supports them", () => {
+    const items = buildThreadActionMenuItems({
+      ...baseState,
+      canContinueElsewhere: true,
+      canShareWithGuest: true,
+    });
+    expect(
+      items.some((item) => item.id === "continue-elsewhere" || item.id === "share-guest"),
+    ).toBe(false);
   });
 
   it.each([

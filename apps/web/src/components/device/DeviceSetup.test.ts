@@ -1,7 +1,7 @@
 import type { DeviceServiceState } from "@t3tools/contracts";
 import { describe, expect, it } from "vite-plus/test";
 
-import { deviceHubReadiness, platformSetupStatus } from "./DeviceSetup";
+import { deviceHubReadiness, localDeviceState, platformSetupStatus } from "./DeviceSetup";
 
 const deviceState = (overrides: Partial<DeviceServiceState> = {}): DeviceServiceState => ({
   hosts: [
@@ -49,7 +49,7 @@ describe("device setup guidance", () => {
     ).toContain("discovery reported a problem");
   });
 
-  it("counts a remote device host when this machine has no simulator tooling", () => {
+  it("ignores a configured remote host when this Mac has no simulator tooling", () => {
     const state = deviceState({
       hostStatus: "idle",
       hostStatuses: { macmini: { status: "ready" } },
@@ -85,11 +85,11 @@ describe("device setup guidance", () => {
         },
       ],
     });
-    expect(deviceHubReadiness(state).ready).toBe(true);
-    expect(platformSetupStatus(state, "ios")).toEqual({
-      ready: true,
-      message: "Xcode and iOS Simulator are available on Mac Mini.",
-    });
-    expect(platformSetupStatus(state, "android").ready).toBe(false);
+    const local = localDeviceState(state);
+    expect(local.hosts.map((host) => host.kind)).toEqual(["local"]);
+    expect(local.devices).toEqual([]);
+    expect(local.hostStatuses).toEqual({});
+    expect(deviceHubReadiness(local).ready).toBe(false);
+    expect(platformSetupStatus(local, "ios").ready).toBe(false);
   });
 });

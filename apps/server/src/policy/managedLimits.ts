@@ -25,8 +25,12 @@ import * as Schema from "effect/Schema";
 import * as NetService from "@t3tools/shared/Net";
 
 import { loopbackBindAddress } from "../auth/utils.ts";
+import type { EffectivePolicyDocument } from "./ManagedPolicy.ts";
 
-type PolicyDocument = { readonly document: ManagedPolicyDocument | undefined };
+type PolicyDocument = {
+  readonly document: ManagedPolicyDocument | undefined;
+  readonly effectiveDocument?: EffectivePolicyDocument;
+};
 
 export class ManagedPolicyRefusedError extends Schema.TaggedError<ManagedPolicyRefusedError>()(
   "ManagedPolicyRefusedError",
@@ -60,9 +64,10 @@ const AUTH_POLICY_ACTION: Record<ServerAuthPolicy, string> = {
 
 /** Whether the server may run with `authPolicy`. Any policy file rules out `unsafe-no-auth`. */
 export function allowsAuthPolicy(policy: PolicyDocument, authPolicy: ServerAuthPolicy): boolean {
-  if (policy.document === undefined) return true;
+  const document = policy.effectiveDocument ?? policy.document;
+  if (document === undefined) return true;
   if (authPolicy === "unsafe-no-auth") return false;
-  const clients = policy.document.limits?.clients;
+  const clients = document.limits?.clients;
   return (
     clients === undefined || clients.some((client) => CLIENT_AUTH_POLICY[client] === authPolicy)
   );
@@ -74,11 +79,15 @@ export const allowsRemoteClients = (policy: PolicyDocument) =>
 
 /** T3 Connect is a way for remote clients in, so a policy without `remote` turns it off too. */
 export const allowsConnect = (policy: PolicyDocument) =>
-  policy.document?.limits?.connect !== false && allowsRemoteClients(policy);
+  (policy.effectiveDocument ?? policy.document)?.limits?.connect !== false &&
+  allowsRemoteClients(policy);
 
 const refuse = (policy: PolicyDocument, action: string, detail?: string) =>
   new ManagedPolicyRefusedError({
-    organization: policy.document?.organization ?? "Your organization",
+    organization:
+      policy.document?.organization ??
+      policy.effectiveDocument?.organization ??
+      "Your organization",
     action,
     ...(detail === undefined ? {} : { detail }),
   });
@@ -112,8 +121,9 @@ const NOTHING_TO_CLOSE: ReadonlySet<TailscaleStderrDiagnostic | undefined> = new
 export const closeTailscaleServeTo = Effect.fn("managedLimits.closeTailscaleServeTo")(function* (
   policy: PolicyDocument,
   target: { readonly host: string; readonly port: number },
+  options?: { readonly checkOnly?: boolean },
 ) {
-  if (allowsRemoteClients(policy)) return;
+  if (allowsRemoteClients(policy) || target.port === 0) return;
   // Another app holds the port, so its routes are not ours to remove. It could let go before the
   // bind, which would then take over those routes, so the server does not start.
   if (!(yield* (yield* NetService.NetService).canListenOnHost(target.port, target.host))) {
@@ -148,6 +158,12 @@ export const closeTailscaleServeTo = Effect.fn("managedLimits.closeTailscaleServ
   );
   const found = yield* readRoutes;
   if (found.length === 0) return;
+  if (options?.checkOnly) {
+    return yield* refuseRemoteClients(
+      policy,
+      `so the server cannot start while Tailscale Serve forwards to ${target.host}:${target.port}`,
+    );
+  }
   // `off` acts on the machine's current name, so a web route under a former name stays.
   const currentName = found.some((route) => route.mount !== undefined && route.owner === undefined)
     ? yield* readTailscaleStatus.pipe(

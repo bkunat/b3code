@@ -11,10 +11,7 @@ import { makeIpcMethod, makeSyncIpcMethod } from "../DesktopIpc.ts";
 export const getLocalEnvironmentEnabled = makeSyncIpcMethod({
   channel: IpcChannels.GET_LOCAL_ENVIRONMENT_ENABLED_CHANNEL,
   result: Schema.Boolean,
-  handler: Effect.fn("desktop.ipc.localEnvironment.getEnabled")(function* () {
-    const appSettings = yield* DesktopAppSettings.DesktopAppSettings;
-    return (yield* appSettings.get).localEnvironmentEnabled;
-  }),
+  handler: Effect.fn("desktop.ipc.localEnvironment.getEnabled")(() => Effect.succeed(true)),
 });
 
 export const setLocalEnvironmentEnabled = makeIpcMethod({

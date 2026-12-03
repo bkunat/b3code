@@ -1,10 +1,11 @@
 import {
   DEFAULT_CLIENT_SETTINGS,
+  type EnvironmentId,
   type PreviewSessionSnapshot,
   type ScopedThreadRef,
 } from "@t3tools/contracts";
 import * as Cause from "effect/Cause";
-import { AsyncResult } from "effect/reactivity";
+import { Atom, AsyncResult } from "effect/reactivity";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
 
 import * as browserDefaults from "~/browser/browserDefaults";
@@ -15,6 +16,11 @@ import {
 } from "~/browser/openFileInPreview";
 import * as previewRuntime from "~/browser/previewRuntime";
 import { __setClientSettingsForTests } from "~/hooks/useSettings";
+import * as previewState from "~/previewStateStore";
+import { appAtomRegistry } from "~/rpc/atomRegistry";
+import { reopenClosedView } from "~/reopenClosedView";
+import * as entities from "~/state/entities";
+import { primaryEnvironmentIdAtom } from "~/state/primaryEnvironment";
 import {
   hostRightPanel,
   selectActiveRightPanelSurface,
@@ -28,7 +34,14 @@ import {
 } from "~/previewStateStore";
 
 import { addBrowserSurface } from "./addBrowserSurface";
+import { openDiscoveredPort } from "./openDiscoveredPort";
 import { openPreviewSession } from "./openPreviewSession";
+import { openTerminalLinkInPreview } from "./openTerminalLinkInPreview";
+
+vi.mock("~/state/primaryEnvironment", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("~/state/primaryEnvironment")>()),
+  primaryEnvironmentIdAtom: Atom.make<EnvironmentId | null>(null),
+}));
 
 const threadRef = {
   environmentId: "local" as ScopedThreadRef["environmentId"],
@@ -48,7 +61,15 @@ const snapshot: PreviewSessionSnapshot = {
   updatedAt: "2026-06-11T23:00:00.000Z",
 };
 
+function setPrimaryEnvironmentId(environmentId: EnvironmentId | null) {
+  if (!Atom.isWritable<EnvironmentId | null, EnvironmentId | null>(primaryEnvironmentIdAtom)) {
+    throw new Error("Expected a writable test atom");
+  }
+  appAtomRegistry.set(primaryEnvironmentIdAtom, environmentId);
+}
+
 beforeEach(() => {
+  setPrimaryEnvironmentId(null);
   resetPreviewStateForTests();
   useRightPanelStore.setState({ byThreadKey: {}, threadPanelVisibilityByThreadKey: {} });
   __setClientSettingsForTests(DEFAULT_CLIENT_SETTINGS);
@@ -105,7 +126,7 @@ describe("openPreviewSession", () => {
     expect(failed._tag).toBe("Failure");
     expect(useRightPanelStore.getState().byThreadKey).toBe(state.byThreadKey);
 
-    vi.spyOn(previewRuntime, "previewRuntimeFor").mockReturnValue("server");
+    vi.spyOn(entities, "readEnvironmentSupportsServerBrowser").mockReturnValue(true);
     const clientRendered = { ...source, runtime: undefined };
     await addBrowserSurface({ threadRef, openPreview, duplicateFrom: clientRendered });
     expect(openPreview).toHaveBeenLastCalledWith({
@@ -133,6 +154,80 @@ describe("openPreviewSession", () => {
       input: expect.objectContaining({ runtime: "server", zoomFactor: 1.5, colorScheme: "dark" }),
     });
   });
+
+  it.each(["new tab", "link", "terminal link", "local server", "duplicate", "reopen"] as const)(
+    "keeps %s in the primary desktop browser when a server browser is advertised",
+    async (entryPoint) => {
+      setPrimaryEnvironmentId(threadRef.environmentId);
+      vi.spyOn(previewState, "isPreviewSupportedInRuntime").mockReturnValue(true);
+      vi.spyOn(entities, "readEnvironmentSupportsServerBrowser").mockReturnValue(true);
+      __setClientSettingsForTests({
+        ...DEFAULT_CLIENT_SETTINGS,
+        browserLinkTarget: "app",
+        browserDefaultProfileId: "work",
+        browserProfiles: [{ id: "work", name: "Work", kind: "persistent" }],
+      });
+      const url = entryPoint === "local server" ? "http://localhost:5173/" : "https://example.com/";
+      const source: PreviewSessionSnapshot = {
+        ...snapshot,
+        navStatus: { _tag: "Success", title: "Example", url },
+        runtime: "server",
+        profileId: "work",
+      };
+      const openPreview = vi.fn(async () => AsyncResult.success(snapshot));
+
+      switch (entryPoint) {
+        case "new tab":
+          await addBrowserSurface({ threadRef, openPreview });
+          break;
+        case "link":
+          await openUrlInPreview({ threadRef, openPreview, url });
+          break;
+        case "terminal link":
+          await openTerminalLinkInPreview({
+            threadRef,
+            openPreview,
+            url,
+            forceBrowser: false,
+            fallbackToBrowser: vi.fn(),
+          });
+          break;
+        case "local server":
+          await openDiscoveredPort({
+            threadRef,
+            openPreview,
+            port: {
+              host: "localhost",
+              port: 5173,
+              url,
+              processName: null,
+              pid: null,
+              terminal: null,
+            },
+          });
+          break;
+        case "duplicate":
+          await addBrowserSurface({ threadRef, openPreview, duplicateFrom: source });
+          break;
+        case "reopen":
+          await reopenClosedView(
+            { kind: "browser", threadRef, snapshot: source },
+            { openPreview, workspaceAvailable: true },
+          );
+          break;
+      }
+
+      expect(openPreview).toHaveBeenCalledExactlyOnceWith({
+        environmentId: threadRef.environmentId,
+        input: {
+          threadId: threadRef.threadId,
+          profileId: "work",
+          viewport: DEFAULT_CLIENT_SETTINGS.browserDefaultViewport,
+          ...(entryPoint === "new tab" ? {} : { url }),
+        },
+      });
+    },
+  );
 
   it.each(["session", "link"] as const)(
     "does not open a %s with unread settings and uses the saved profile on retry",

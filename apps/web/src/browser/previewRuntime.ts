@@ -30,14 +30,18 @@ const desktopLoadsLoopbackAtom = Atom.family((environmentId: EnvironmentId) =>
   }).pipe(Atom.withLabel(`preview:desktop-loads-loopback:${environmentId}`)),
 );
 
-export function previewRuntimeFor(environmentId: EnvironmentId): PreviewRuntime | undefined {
+export function previewRuntimeFor(
+  environmentId: EnvironmentId,
+  preferredRuntime?: PreviewRuntime,
+): PreviewRuntime | undefined {
+  const desktopPreview = isPreviewSupportedInRuntime();
+  // B3's local webview is independent of the server browser automation broker.
+  if (desktopPreview && environmentId === appAtomRegistry.get(primaryEnvironmentIdAtom)) {
+    return "desktop";
+  }
+  if (preferredRuntime !== undefined) return preferredRuntime;
   if (!readEnvironmentSupportsServerBrowser(environmentId)) return undefined;
-  // Without its tunnel, another environment's tabs stream from it, as on the web.
-  if (
-    isPreviewSupportedInRuntime() &&
-    environmentId !== appAtomRegistry.get(primaryEnvironmentIdAtom) &&
-    appAtomRegistry.get(desktopLoadsLoopbackAtom(environmentId))
-  ) {
+  if (desktopPreview && appAtomRegistry.get(desktopLoadsLoopbackAtom(environmentId))) {
     return undefined;
   }
   return "server";

@@ -165,8 +165,8 @@ const ALL_SETTINGS_NAV_GROUPS: ReadonlyArray<SettingsNavGroup> = [
     paths: ["/settings/projects", "/settings/source-control", "/settings/worktrees"],
   },
   {
-    heading: msg("Connections"),
-    paths: ["/settings/connections", "/settings/access", "/settings/secrets"],
+    heading: msg("Credentials"),
+    paths: ["/settings/secrets"],
   },
   {
     heading: msg("More"),
@@ -175,10 +175,9 @@ const ALL_SETTINGS_NAV_GROUPS: ReadonlyArray<SettingsNavGroup> = [
   },
 ];
 
-const SETTINGS_NAV_GROUPS_WITHOUT_SECRETS = ALL_SETTINGS_NAV_GROUPS.map((group) => ({
-  ...group,
-  paths: group.paths.filter((path) => path !== "/settings/secrets"),
-}));
+const SETTINGS_NAV_GROUPS_WITHOUT_SECRETS = ALL_SETTINGS_NAV_GROUPS.filter(
+  (group) => !group.paths.includes("/settings/secrets"),
+);
 
 /** Sidebar groups; Secrets shows only when some environment's server enables secret providers. */
 export function settingsNavGroups(hasSecretProvidersEnvironment: boolean) {
@@ -1191,7 +1190,7 @@ export const SETTINGS_SEARCH_ITEMS = [
     id: "device-platform-support",
     title: msg("Local simulators"),
     to: "/settings/devices",
-    targetId: "device-sources",
+    targetId: "devices",
     searchTerms: [msg("simulator support xcode android studio sdk avd runtime")],
   },
   {
@@ -1732,6 +1731,19 @@ export function filterAvailableSettingsSearchItems(
   );
 }
 
+const B3_HIDDEN_SETTINGS = new Set<SettingsSearchItemId>([
+  "guest-links",
+  "linked-environments-beta",
+  "simlock-hosts",
+  "update-track",
+  "cli-command",
+  "mobile-app",
+  "privacy-policy",
+  "telemetry-export",
+  "agent-browser-access",
+  "device-sources",
+]);
+
 /** The settings that exist on this platform and app channel. */
 export function settingsForThisPlatform(
   items: ReadonlyArray<SettingsSearchItem>,
@@ -1739,6 +1751,9 @@ export function settingsForThisPlatform(
   const platform = typeof navigator === "undefined" ? "" : navigator.platform;
   return items.filter(
     (item) =>
+      item.to !== "/settings/access" &&
+      item.to !== "/settings/connections" &&
+      !B3_HIDDEN_SETTINGS.has(item.id as SettingsSearchItemId) &&
       (isElectron || item.desktopOnly !== true) &&
       (!item.releaseChannelOnly || isElectron || HOSTED_APP_CHANNEL !== null) &&
       (!item.macOnly || isMacPlatform(platform)) &&

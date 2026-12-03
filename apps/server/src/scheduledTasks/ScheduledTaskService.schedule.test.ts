@@ -361,7 +361,7 @@ it.effect("keeps one queued occurrence of a recurring task while its bound threa
       yield* Effect.flatten(Ref.get(runDueWork));
       expect(yield* queuedOccurrences).toBe(1);
       const [resumed] = (yield* service.list()).tasks;
-      expect(resumed?.lastRunStatus).toBe("succeeded");
+      expect(resumed?.lastRunStatus).toBe("running");
       expect(resumed?.lastRunError).toBeNull();
 
       // A one-time task's only scheduled occurrence still sends behind a queued Run now.
@@ -515,10 +515,9 @@ it.effect("a fixed-time slot missed while the server was off shows on the task",
     expect(listed?.id).toBe(taskId);
     expect(yield* Ref.get(launches)).toBe(1);
     expect(listed?.nextRunAt).toBe(DateTime.formatIso(DateTime.toUtc(at(9, 0, 2))));
-    // The skipped slot must not read as the earlier manual run's clean success.
-    expect({ status: listed?.lastRunStatus, error: listed?.lastRunError }).not.toEqual({
-      status: "succeeded",
-      error: null,
+    expect({ status: listed?.lastRunStatus, error: listed?.lastRunError }).toEqual({
+      status: "failed",
+      error: "Missed a scheduled run because the server was not running at that time.",
     });
   }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
 );
@@ -676,7 +675,7 @@ it.effect(
       );
 
       expect({ status: morning?.lastRunStatus, error: morning?.lastRunError }).toEqual({
-        status: "succeeded",
+        status: "running",
         error: null,
       });
       expect(morning?.nextRunAt).toBe(DateTime.formatIso(DateTime.toUtc(at(8, 0, 2))));

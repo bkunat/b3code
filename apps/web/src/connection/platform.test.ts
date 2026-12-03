@@ -249,29 +249,14 @@ describe("desktop SSH pairing", () => {
     }),
   );
 
-  it.effect("disconnect invalidates unfinished setup even before provision is interrupted", () =>
+  it.effect("blocks SSH provisioning at the desktop gateway", () =>
     Effect.gen(function* () {
       const calls: string[] = [];
-      const bridge = makeBridge(calls);
-      const setup = pendingSetup();
-      const ensure = vi.spyOn(bridge, "ensureSshEnvironment").mockReturnValueOnce(setup.promise);
-      const exchange = vi.spyOn(bridge, "bootstrapSshBearerSession");
-      vi.stubGlobal("window", { desktopBridge: bridge });
+      vi.stubGlobal("window", { desktopBridge: makeBridge(calls) });
       const ssh = yield* ClientCapabilities.SshEnvironmentGateway.pipe(Effect.provide(layer));
-      const interrupted = yield* Effect.forkChild(ssh.provision(TARGET), {
-        startImmediately: true,
-      });
+      expect(yield* Effect.flip(ssh.provision(TARGET))).toBeInstanceOf(ConnectionBlockedError);
       yield* ssh.disconnect(TARGET);
-      yield* Fiber.interrupt(interrupted);
-
-      const retry = yield* Effect.forkChild(ssh.provision(TARGET), { startImmediately: true });
-      setup.resolve(SSH_BOOTSTRAP);
-      const provisioned = yield* Fiber.join(retry);
-
-      expect(provisioned.bearerToken).toBe("bearer-token");
-      expect(ensure).toHaveBeenCalledTimes(2);
-      expect(calls).toEqual(["disconnect", "ensure", "descriptor", "token"]);
-      expect(exchange).toHaveBeenCalledExactlyOnceWith(SSH_BOOTSTRAP.httpBaseUrl, "pairing-token");
+      expect(calls).toEqual([]);
     }),
   );
 

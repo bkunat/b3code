@@ -44,6 +44,7 @@ const agentFixture = Effect.fn("agentFixture")(function* (
   avdOutput: ProcessRunner.ProcessRunOutput = processOutput(0),
   previousDaemon?: typeof LocalDeviceHost.__testing.AgentDeviceDaemonFile.Type,
   environment?: NodeJS.ProcessEnv,
+  xcode?: { readonly selected: string; readonly simulators: ReadonlySet<string> },
 ) {
   const fs = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
@@ -78,6 +79,18 @@ const agentFixture = Effect.fn("agentFixture")(function* (
   const host = yield* LocalDeviceHost.make().pipe(
     Effect.provide(Layer.mergeAll(ServerConfig.layerTest(baseDir, baseDir), NetService.layer)),
     Effect.provideService(HostProcess.Environment, environment ?? { HOME: baseDir, PATH: "" }),
+    Effect.provideService(
+      FileSystem.FileSystem,
+      xcode === undefined
+        ? fs
+        : {
+            ...fs,
+            exists: (file) =>
+              file.endsWith("/usr/bin/simctl")
+                ? Effect.succeed(xcode.simulators.has(file))
+                : fs.exists(file),
+          },
+    ),
     Effect.provideService(HostProcess.IsExecutable, false),
     Effect.provideService(HostProcess.Platform, "darwin"),
     Effect.provideService(
@@ -129,6 +142,9 @@ const agentFixture = Effect.fn("agentFixture")(function* (
     Effect.provideService(ProcessRunner.ProcessRunner, {
       run: (input) => {
         runs.push(input);
+        if (input.command === "/usr/bin/xcode-select") {
+          return Effect.succeed(processOutput(0, xcode?.selected ?? ""));
+        }
         return input.args.includes("devices")
           ? startup(stateDir)
           : input.args.includes("daemon")
@@ -163,6 +179,101 @@ const agentFixture = Effect.fn("agentFixture")(function* (
 });
 
 describe("AgentDevice startup", () => {
+  it.effect("starts and stops the daemon with B3's local settings", () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const { host, runs, stateDir } = yield* agentFixture(
+        (directory) =>
+          fs
+            .writeFileString(
+              `${directory}/daemon.json`,
+              JSON.stringify({ httpPort: 12345, token: "local-token" }),
+            )
+            .pipe(Effect.orDie, Effect.as(processOutput(0))),
+        processOutput(0),
+        undefined,
+        {
+          HOME: "/fixture",
+          PATH: "/usr/bin",
+          DEVELOPER_DIR: "/explicit/Xcode.app/Contents/Developer",
+          AGENT_DEVICE_CONFIG: "/remote-config.json",
+          AGENT_DEVICE_DAEMON_BASE_URL: "https://remote.example.test",
+          AGENT_DEVICE_DAEMON_AUTH_TOKEN: "remote-token",
+          AGENT_DEVICE_DAEMON_TRANSPORT: "socket",
+          AGENT_DEVICE_STATE_DIR: "/elsewhere",
+          AGENT_DEVICE_CLOUD_BASE_URL: "https://cloud.example.test",
+          AGENT_DEVICE_SESSION: "elsewhere",
+        },
+      );
+      yield* host.ensureAgentReady(() => Effect.void);
+      yield* host.stopAgent;
+      const daemonRuns = runs.filter(
+        ({ args }) => args.includes("devices") || args.includes("daemon"),
+      );
+      expect(daemonRuns).toHaveLength(2);
+      for (const { env, extendEnv } of daemonRuns) {
+        expect(extendEnv).toBe(false);
+        expect(env).toMatchObject({
+          AGENT_DEVICE_CONFIG: `${stateDir}/b3-agent-device-defaults.json`,
+          AGENT_DEVICE_STATE_DIR: stateDir,
+          AGENT_DEVICE_DAEMON_SERVER_MODE: "http",
+          DEVELOPER_DIR: "/explicit/Xcode.app/Contents/Developer",
+        });
+        for (const key of [
+          "AGENT_DEVICE_DAEMON_BASE_URL",
+          "AGENT_DEVICE_DAEMON_AUTH_TOKEN",
+          "AGENT_DEVICE_DAEMON_TRANSPORT",
+          "AGENT_DEVICE_CLOUD_BASE_URL",
+          "AGENT_DEVICE_SESSION",
+        ])
+          expect(env).not.toHaveProperty(key);
+        expect(yield* fs.readFileString(env!.AGENT_DEVICE_CONFIG!)).toBe("{}");
+      }
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+  );
+
+  const xcodeApp = "/Applications/Xcode.app/Contents/Developer";
+  const otherXcode = "/Applications/Xcode-beta.app/Contents/Developer";
+  it.effect.each([
+    { selected: "/Library/Developer/CommandLineTools", expected: xcodeApp, explicit: undefined },
+    { selected: otherXcode, expected: undefined, explicit: undefined },
+    { selected: "/Library/Developer/CommandLineTools", explicit: otherXcode, expected: otherXcode },
+  ])(
+    "uses full Xcode for the hub, local commands and agent tools ($selected, explicit $explicit)",
+    (test) =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const { host, hub, runs } = yield* agentFixture(
+          (directory) =>
+            fs
+              .writeFileString(
+                `${directory}/daemon.json`,
+                JSON.stringify({ httpPort: 12345, token: "local-token" }),
+              )
+              .pipe(Effect.orDie, Effect.as(processOutput(0))),
+          processOutput(0),
+          undefined,
+          { HOME: "/fixture", PATH: "/usr/bin", DEVELOPER_DIR: test.explicit },
+          {
+            selected: test.selected,
+            simulators: new Set([`${xcodeApp}/usr/bin/simctl`, `${otherXcode}/usr/bin/simctl`]),
+          },
+        );
+        const ready = yield* host.ensureAgentReady(() => Effect.void);
+        yield* ready.run("xcrun", ["simctl", "list"]);
+        expect(hub.spawnedEnvironments[0]?.DEVELOPER_DIR).toBe(test.expected);
+        expect(runs.find(({ args }) => args.includes("devices"))?.env?.DEVELOPER_DIR).toBe(
+          test.expected,
+        );
+        expect(runs.find(({ command }) => command === "xcrun")?.env?.DEVELOPER_DIR).toBe(
+          test.expected,
+        );
+        expect(runs.filter(({ command }) => command === "/usr/bin/xcode-select")).toHaveLength(
+          test.explicit ? 0 : 1,
+        );
+      }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+  );
+
   it.effect("restarts a cached daemon that no longer answers its health check", () =>
     Effect.gen(function* () {
       const fs = yield* FileSystem.FileSystem;

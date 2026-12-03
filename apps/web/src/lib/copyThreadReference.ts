@@ -5,6 +5,7 @@ import {
   encodeComposerContextFragment,
 } from "@t3tools/shared/composerContextClipboard";
 import { msg } from "gt-react";
+import { formatComposerContextReference } from "@t3tools/shared/composerContextReferences";
 
 import { stackedThreadToast, toastManager } from "../components/ui/toast";
 import { writeTextToClipboard } from "../hooks/useCopyToClipboard";
@@ -12,9 +13,16 @@ import { m } from "../i18n/messages";
 
 export async function copyThreadReference(target: ThreadReferenceCopyTarget): Promise<void> {
   const fragment = target.fragment ? encodeComposerContextFragment(target.fragment) : null;
+  const thread = target.fragment?.records.find((record) => record.kind === "thread");
+  const value =
+    target.kind === "thread"
+      ? thread
+        ? formatComposerContextReference(thread)
+        : target.description
+      : target.value;
   try {
     await writeTextToClipboard(
-      target.value,
+      value,
       target.kind === "pull-request"
         ? {
             target: target.clipboardTarget,

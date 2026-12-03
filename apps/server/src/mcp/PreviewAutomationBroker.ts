@@ -20,6 +20,7 @@ import {
   PreviewAutomationTimeoutError,
   PreviewAutomationTimeoutDetail,
   PreviewAutomationUnsupportedClientError,
+  PreviewAutomationUnavailableError,
   PreviewTabId,
   type PreviewAutomationError,
   type PreviewAutomationOperation,
@@ -741,4 +742,17 @@ export const make = Effect.gen(function* PreviewAutomationBrokerMake() {
   return PreviewAutomationBroker.of({ connect, focusHost, respond, invoke });
 }).pipe(Effect.withSpan("PreviewAutomationBroker.make"));
 
-export const layer = Layer.effect(PreviewAutomationBroker, make);
+export const layer = Layer.succeed(PreviewAutomationBroker, {
+  connect: Effect.fn("PreviewAutomationBroker.connect")(() => Effect.succeed(Stream.never)),
+  focusHost: Effect.fn("PreviewAutomationBroker.focusHost")(() => Effect.void),
+  respond: Effect.fn("PreviewAutomationBroker.respond")(() => Effect.void),
+  invoke: Effect.fn("PreviewAutomationBroker.invoke")((input: PreviewAutomationInvokeInput) =>
+    Effect.fail(
+      new PreviewAutomationUnavailableError({
+        capability: "preview",
+        environmentId: input.scope.environmentId,
+        ...input.scope.thread,
+      }),
+    ),
+  ),
+});

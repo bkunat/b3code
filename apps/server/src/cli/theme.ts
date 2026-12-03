@@ -1,3 +1,4 @@
+import { guardWritableState } from "./runningServer.ts";
 // @effect-diagnostics nodeBuiltinImport:off - publish commits and rollbacks
 // move exact directory entries with rename, which the FileSystem service does
 // not expose atomically.
@@ -213,6 +214,7 @@ const resolveThemePaths = Effect.fn(function* (explicitBaseDir: Option.Option<st
   return {
     settingsPath: derivedPaths.settingsPath,
     themesDir: derivedPaths.environmentThemesDir,
+    serverRuntimeStatePath: derivedPaths.serverRuntimeStatePath,
   };
 });
 
@@ -489,6 +491,7 @@ const themeSetCommand = Command.make("set", {
         return yield* new ThemeTargetMissingError();
       }
       const paths = yield* resolveThemePaths(flags.baseDir);
+      yield* guardWritableState(paths.serverRuntimeStatePath);
 
       // A bare theme id must not publish a same-named file that happens to exist in cwd.
       const looksLikePath =
@@ -554,9 +557,10 @@ const themeClearCommand = Command.make("clear", { baseDir: baseDirFlag }).pipe(
   Command.withHandler((flags) =>
     Effect.gen(function* () {
       const paths = yield* resolveThemePaths(flags.baseDir);
+      yield* guardWritableState(paths.serverRuntimeStatePath);
       yield* writeDefaultTheme({ settingsPath: paths.settingsPath, themeId: "" });
       yield* Console.log(`Environment theme cleared in ${paths.settingsPath}.\n`);
-    }),
+    }).pipe(Effect.scoped),
   ),
 );
 

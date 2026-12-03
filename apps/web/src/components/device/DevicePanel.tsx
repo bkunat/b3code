@@ -39,6 +39,7 @@ import {
   deviceHubReadiness,
   incompleteListings,
   isAndroidDiscoveryUncertain,
+  localDeviceState,
 } from "./DeviceSetup";
 import { DeviceWorkspace } from "./DeviceWorkspace";
 import { PreviewPanelShell, type PreviewPanelMode } from "../preview/PreviewPanelShell";
@@ -55,7 +56,13 @@ export function DevicePanel(props: {
 }) {
   const { environmentId, threadId } = props.threadRef;
   const gt = useGT();
-  const { state, loaded, error: stateError, refresh: refreshState } = useDeviceState(environmentId);
+  const {
+    state: deviceState,
+    loaded,
+    error: stateError,
+    refresh: refreshState,
+  } = useDeviceState(environmentId);
+  const state = localDeviceState(deviceState);
   const list = useAtomCommand(deviceEnvironment.list, { reportFailure: false });
   const open = useAtomCommand(deviceEnvironment.open);
   const close = useAtomCommand(deviceEnvironment.close);

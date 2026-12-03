@@ -70,9 +70,6 @@ function layerEnvironment(
     readonly resourcesPath?: string;
     readonly appVersion?: string;
     readonly processArch?: NodeJS.Architecture;
-    readonly otlpTracesUrl?: string;
-    readonly otlpMetricsUrl?: string;
-    readonly otlpLogsUrl?: string;
   },
 ) {
   return DesktopEnvironment.layer({
@@ -96,9 +93,6 @@ function layerEnvironment(
           T3CODE_MODE: "desktop",
           T3CODE_DESKTOP_LAN_HOST: "192.168.1.50",
           VITE_DEV_SERVER_URL: options?.devServerUrl,
-          T3CODE_OTLP_TRACES_URL: options?.otlpTracesUrl,
-          T3CODE_OTLP_METRICS_URL: options?.otlpMetricsUrl,
-          T3CODE_OTLP_LOGS_URL: options?.otlpLogsUrl,
         }),
       ),
     ),
@@ -115,6 +109,7 @@ const withHarness = <A, E, R>(
     | DesktopBackendConfiguration.DesktopBackendConfiguration
   >,
   prepared = true,
+  environmentOptions?: Parameters<typeof layerEnvironment>[1],
 ) =>
   Effect.gen(function* () {
     const fileSystem = yield* FileSystem.FileSystem;
@@ -129,7 +124,7 @@ const withHarness = <A, E, R>(
           Layer.provideMerge(DesktopAppSettings.layerTest()),
           Layer.provideMerge(DesktopWslEnvironment.layerTest()),
           Layer.provideMerge(DesktopWslServerTree.layerTest()),
-          Layer.provideMerge(layerEnvironment(baseDir)),
+          Layer.provideMerge(layerEnvironment(baseDir, environmentOptions)),
         ),
       ),
     );
@@ -255,9 +250,17 @@ describe("DesktopBackendConfiguration", () => {
         assert.equal(first.bootstrap.mode, "desktop");
         assert.equal(first.bootstrap.noBrowser, true);
         assert.equal(first.bootstrap.port, 4888);
-        assert.equal(first.bootstrap.host, "0.0.0.0");
+        assert.equal(first.bootstrap.host, "127.0.0.1");
         assert.equal(first.bootstrap.t3Home, environment.baseDir);
-        assert.equal(first.bootstrap.tailscaleServeEnabled, true);
+        assert.isFalse(first.bootstrap.tailscaleServeEnabled);
+        assert.isFalse(first.bootstrap.desktopAppUpdate);
+        assert.isUndefined(first.bootstrap.desktopBrowserControlFd);
+        assert.isUndefined(first.bootstrap.desktopTelemetryControlFd);
+        assert.notEqual(
+          first.bootstrap.desktopReadinessSecret,
+          second.bootstrap.desktopReadinessSecret,
+        );
+        assert.isDefined(first.readinessProbe);
         assert.equal(first.bootstrap.tailscaleServePort, 8443);
         assert.match(first.bootstrap.desktopBootstrapSecret ?? "", /^[0-9a-f]{64}$/i);
         assert.equal(
@@ -277,6 +280,48 @@ describe("DesktopBackendConfiguration", () => {
         );
       }),
     ),
+  );
+
+  it.effect.each([
+    { isPackaged: true, devUrl: "http://127.0.0.1:5733" },
+    { isPackaged: true, devUrl: "invalid inherited URL" },
+    { isPackaged: false, devUrl: "http://127.0.0.1:5733" },
+  ])(
+    "isolates the native backend launch from inherited env (packaged=$isPackaged, $devUrl)",
+    ({ isPackaged, devUrl }) =>
+      withHarness(
+        Effect.gen(function* () {
+          const configuration = yield* DesktopBackendConfiguration.DesktopBackendConfiguration;
+          const environment = yield* DesktopEnvironment.DesktopEnvironment;
+          const config = yield* configuration.resolvePrimary.pipe(
+            Effect.provideService(HostProcess.Environment, {
+              VITE_DEV_SERVER_URL: "http://127.0.0.1:9998",
+              OTEL_EXPORTER_OTLP_ENDPOINT: "https://collector.example.com/",
+              T3CODE_OTLP_TRACES_URL: "https://legacy.example.com/v1/traces",
+              T3CODE_OTEL_SDK_DISABLED: "false",
+              OTEL_SDK_DISABLED: "false",
+              T3CODE_TELEMETRY_ENABLED: "true",
+              PATH: "/test/bin",
+            }),
+          );
+          assert.isFalse(config.extendEnv);
+          assert.isUndefined(config.env.VITE_DEV_SERVER_URL);
+          assert.isUndefined(config.env.OTEL_EXPORTER_OTLP_ENDPOINT);
+          assert.isUndefined(config.env.T3CODE_OTLP_TRACES_URL);
+          assert.equal(config.env.T3CODE_OTEL_SDK_DISABLED, "true");
+          assert.equal(config.env.OTEL_SDK_DISABLED, "true");
+          assert.equal(config.env.T3CODE_TELEMETRY_ENABLED, "false");
+          assert.equal(config.env.PATH, "/test/bin");
+          assert.equal(environment.isDevelopment, !isPackaged);
+          if (isPackaged) {
+            assert.notInclude(config.args, "--dev-url");
+          } else {
+            assert.deepEqual(config.args.slice(-2), ["--dev-url", new URL(devUrl).href]);
+          }
+        }),
+        true,
+        { isPackaged, devServerUrl: devUrl },
+      ),
   );
 
   it.effect("resolvePrimary starts from server.asar without materializing the WSL tree", () =>
@@ -704,14 +749,13 @@ describe("DesktopBackendConfiguration", () => {
     ),
   );
 
-  it.effect("resolveWsl gives each launch a readiness probe only its own backend passes", () =>
+  it.effect("gives each primary launch a readiness probe only its own backend passes", () =>
     withHarness(
       Effect.gen(function* () {
         const configuration = yield* DesktopBackendConfiguration.DesktopBackendConfiguration;
 
-        const primary = yield* configuration.resolvePrimary;
-        const first = yield* configuration.resolveWsl({ port: 5000, distro: null });
-        const second = yield* configuration.resolveWsl({ port: 5000, distro: null });
+        const first = yield* configuration.resolvePrimary;
+        const second = yield* configuration.resolvePrimary;
         const firstSecret = first.bootstrap.desktopReadinessSecret;
         const secondSecret = second.bootstrap.desktopReadinessSecret;
         assert.isDefined(firstSecret);
@@ -719,7 +763,6 @@ describe("DesktopBackendConfiguration", () => {
         assert.notEqual(firstSecret, secondSecret);
         assert.notEqual(firstSecret, first.bootstrap.desktopBootstrapSecret);
         assert.isUndefined(first.bootstrap.desktopTelemetryControlFd);
-        assert.isUndefined(primary.readinessProbe);
         assert.isDefined(first.readinessProbe);
 
         const probe = yield* first.readinessProbe!;
@@ -779,7 +822,7 @@ describe("DesktopBackendConfiguration", () => {
     }).pipe(Effect.scoped, Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
   );
 
-  it.effect("resolveWsl carries the kill switch and resource attributes into the distro", () =>
+  it.effect("resolveWsl disables exporters even when the inherited environment enables them", () =>
     Effect.gen(function* () {
       const fileSystem = yield* FileSystem.FileSystem;
       const baseDir = yield* fileSystem.makeTempDirectoryScoped({
@@ -794,8 +837,10 @@ describe("DesktopBackendConfiguration", () => {
         assert.include((config.env.WSLENV ?? "").split(":"), "OTEL_SDK_DISABLED");
         assert.equal(config.env.T3CODE_TELEMETRY_ENABLED, "false");
         assert.include((config.env.WSLENV ?? "").split(":"), "T3CODE_TELEMETRY_ENABLED");
-        assert.equal(config.env.OTEL_RESOURCE_ATTRIBUTES, "deployment.environment.name=staging");
-        assert.include((config.env.WSLENV ?? "").split(":"), "OTEL_RESOURCE_ATTRIBUTES");
+        assert.equal(config.env.T3CODE_OTEL_SDK_DISABLED, "true");
+        assert.include((config.env.WSLENV ?? "").split(":"), "T3CODE_OTEL_SDK_DISABLED");
+        assert.isUndefined(config.env.OTEL_RESOURCE_ATTRIBUTES);
+        assert.notInclude((config.env.WSLENV ?? "").split(":"), "OTEL_RESOURCE_ATTRIBUTES");
       }).pipe(
         Effect.provide(
           layerBackendConfiguration().pipe(
@@ -813,8 +858,9 @@ describe("DesktopBackendConfiguration", () => {
           ),
         ),
         Effect.provideService(HostProcess.Environment, {
-          OTEL_SDK_DISABLED: "true",
-          T3CODE_TELEMETRY_ENABLED: "false",
+          OTEL_SDK_DISABLED: "false",
+          T3CODE_OTEL_SDK_DISABLED: "false",
+          T3CODE_TELEMETRY_ENABLED: "true",
           OTEL_RESOURCE_ATTRIBUTES: "deployment.environment.name=staging",
         }),
       );
@@ -841,10 +887,11 @@ describe("DesktopBackendConfiguration", () => {
         assert.equal(config.httpBaseUrl.href, "http://172.27.0.99:5050/");
         assert.equal(config.env.OPENAI_API_KEY, "openai-key");
         assert.equal(config.env.ANTHROPIC_API_KEY, "anthropic-key");
-        assert.equal(config.env.T3CODE_OTLP_PROTOCOL, "http/protobuf");
+        assert.isUndefined(config.env.T3CODE_OTLP_PROTOCOL);
+        assert.isUndefined(config.env.T3CODE_OTLP_HEADERS);
         assert.equal(
           config.env.WSLENV,
-          "GOPATH/p:OPENAI_API_KEY/u:EMPTY::AZURE_DEVOPS_EXT_PAT/u:T3CODE_DESKTOP_HOST_SCOPE:ANTHROPIC_API_KEY:T3CODE_OTLP_HEADERS:T3CODE_OTLP_PROTOCOL",
+          "GOPATH/p:OPENAI_API_KEY/u:EMPTY::AZURE_DEVOPS_EXT_PAT/u:T3CODE_DESKTOP_HOST_SCOPE:T3CODE_TELEMETRY_ENABLED:T3CODE_OTEL_SDK_DISABLED:OTEL_SDK_DISABLED:ANTHROPIC_API_KEY",
         );
       }).pipe(
         Effect.provide(
@@ -910,47 +957,42 @@ describe("DesktopBackendConfiguration", () => {
       }).pipe(Effect.scoped, Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
   );
 
-  it.effect(
-    "resolvePrimary marks a removed persisted WSL distro as a fatal preflight failure",
-    () =>
-      Effect.gen(function* () {
-        const fileSystem = yield* FileSystem.FileSystem;
-        const baseDir = yield* fileSystem.makeTempDirectoryScoped({
-          prefix: "t3-desktop-backend-config-test-",
-        });
+  it.effect("resolvePrimary ignores an unavailable saved WSL-only target", () =>
+    Effect.gen(function* () {
+      const fileSystem = yield* FileSystem.FileSystem;
+      const baseDir = yield* fileSystem.makeTempDirectoryScoped({
+        prefix: "t3-desktop-backend-config-test-",
+      });
 
-        yield* Effect.gen(function* () {
-          const configuration = yield* DesktopBackendConfiguration.DesktopBackendConfiguration;
-          const config = yield* configuration.resolvePrimary;
-          const failure = Option.getOrThrow(config.preflightFailure);
-
-          assert.equal(config.executablePath, "wsl.exe");
-          assert.isTrue(failure.fatal);
-          assert.include(failure.reason, "Removed-Distro");
-        }).pipe(
-          Effect.provide(
-            layerBackendConfiguration().pipe(
-              Layer.provideMerge(layerServerExposure),
-              Layer.provideMerge(
-                DesktopAppSettings.layerTest({
-                  ...DesktopAppSettings.DEFAULT_DESKTOP_SETTINGS,
-                  wslBackendEnabled: true,
-                  wslOnly: true,
-                  wslDistro: "Removed-Distro",
-                }),
-              ),
-              Layer.provideMerge(DesktopWslServerTree.layerTest()),
-              Layer.provideMerge(
-                DesktopWslEnvironment.layerTest({
-                  isAvailable: true,
-                  distros: [{ name: "Ubuntu", isDefault: true, version: 2 }],
-                }),
-              ),
-              Layer.provideMerge(layerEnvironment(baseDir, { platform: "win32" })),
+      yield* Effect.gen(function* () {
+        const configuration = yield* DesktopBackendConfiguration.DesktopBackendConfiguration;
+        const config = yield* configuration.resolvePrimary;
+        assert.equal(config.executablePath, process.execPath);
+        assert.isTrue(Option.isNone(config.preflightFailure));
+      }).pipe(
+        Effect.provide(
+          layerBackendConfiguration().pipe(
+            Layer.provideMerge(layerServerExposure),
+            Layer.provideMerge(
+              DesktopAppSettings.layerTest({
+                ...DesktopAppSettings.DEFAULT_DESKTOP_SETTINGS,
+                wslBackendEnabled: true,
+                wslOnly: true,
+                wslDistro: "Removed-Distro",
+              }),
             ),
+            Layer.provideMerge(DesktopWslServerTree.layerTest()),
+            Layer.provideMerge(
+              DesktopWslEnvironment.layerTest({
+                isAvailable: true,
+                distros: [{ name: "Ubuntu", isDefault: true, version: 2 }],
+              }),
+            ),
+            Layer.provideMerge(layerEnvironment(baseDir, { platform: "win32" })),
           ),
-        );
-      }).pipe(Effect.scoped, Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
+        ),
+      );
+    }).pipe(Effect.scoped, Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
   );
 
   it.effect("resolveWsl marks a missing packaged server entry as fatal", () =>
@@ -1012,8 +1054,8 @@ describe("DesktopBackendConfiguration", () => {
         const configuration = yield* DesktopBackendConfiguration.DesktopBackendConfiguration;
         const config = yield* configuration.resolvePrimary;
         assert.equal(config.bootstrap.resourceMonitorPath, monitorPath);
-        assert.equal(config.bootstrap.desktopTelemetryFd, 4);
-        assert.equal(config.bootstrap.desktopTelemetryControlFd, 5);
+        assert.isUndefined(config.bootstrap.desktopTelemetryFd);
+        assert.isUndefined(config.bootstrap.desktopTelemetryControlFd);
       }).pipe(
         Effect.provide(
           layerBackendConfiguration().pipe(

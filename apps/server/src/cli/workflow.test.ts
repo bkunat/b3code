@@ -1,11 +1,12 @@
+import { FetchHttpClient } from "effect/http";
+import { testB3Owner, withB3ProofFixture } from "../testUtils/b3RuntimeProof.ts";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, it } from "@effect/vitest";
-import { AuthSessionId, type WorkflowRun } from "@t3tools/contracts";
+import { type WorkflowRun } from "@t3tools/contracts";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as NetService from "@t3tools/shared/Net";
 import * as ConfigProvider from "effect/ConfigProvider";
-import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
@@ -23,28 +24,6 @@ import { workflowCommand } from "./workflow.ts";
 
 /** The label of each MCP session the CLI opened, in order. */
 const sessionLabels: Array<string> = [];
-
-vi.mock("../auth/EnvironmentAuth.ts", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("../auth/EnvironmentAuth.ts")>();
-  return {
-    ...actual,
-    layerRuntime: Layer.mock(actual.EnvironmentAuth)({
-      issueMcpClientSession: (input) =>
-        Effect.map(
-          DateTime.now,
-          (expiresAt) => (
-            sessionLabels.push(input.label),
-            {
-              sessionId: AuthSessionId.make("test-session"),
-              token: "synthetic-token",
-              expiresAt,
-            }
-          ),
-        ),
-      revokeSession: () => Effect.succeed(true),
-    }),
-  };
-});
 
 const makeRun = (status: WorkflowRun["status"]): WorkflowRun => ({
   runId: "run-1",
@@ -76,10 +55,13 @@ const runCli = (
     const baseDir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-workflow-cli-" });
     yield* persistServerRuntimeState({
       path: path.join(baseDir, "userdata", "server-runtime.json"),
-      state: yield* makePersistedServerRuntimeState({
-        config: { host: "127.0.0.1", devUrl: undefined },
-        port: 3_773,
-      }),
+      state: {
+        ...(yield* makePersistedServerRuntimeState({
+          config: { host: "127.0.0.1", devUrl: undefined },
+          port: 3773,
+        })),
+        ownerId: testB3Owner,
+      },
     });
     const calls: Array<Readonly<Record<string, unknown>>> = [];
     using _session = vi.spyOn(McpBridge, "mcpToolSession").mockReturnValue(
@@ -101,6 +83,19 @@ const runCli = (
     return { error, calls, errors: yield* TestConsole.errorLines };
   }).pipe(
     Effect.scoped,
+    Effect.provideService(
+      FetchHttpClient.Fetch,
+      withB3ProofFixture(
+        async () => {
+          throw new Error("Unexpected workflow HTTP request");
+        },
+        {
+          onGrant: (grant) => {
+            if (grant.kind === "mcp") sessionLabels.push(grant.label);
+          },
+        },
+      ),
+    ),
     // Not this process's own: a test run inside an agent's thread would answer as that thread.
     Effect.provideService(HostProcess.Environment, env),
     Effect.provide(

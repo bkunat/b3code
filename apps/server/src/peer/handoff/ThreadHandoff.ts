@@ -3,7 +3,9 @@ import {
   type EnvironmentId,
   isMovedThreadId,
   linkOriginIsFenced,
-  type OrchestratorMcpFailure,
+  OrchestratorMcpFailure,
+  OrchestratorMcpThreadImportInput,
+  OrchestratorMcpThreadImportResult,
   ThreadHandoffError,
   type OrchestrationV2AppThread,
   type OrchestrationV2ThreadHandoff,
@@ -16,6 +18,7 @@ import {
   TurnItemId,
 } from "@t3tools/contracts";
 import * as Context from "effect/Context";
+import * as Tool from "effect/ai/Tool";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
@@ -42,6 +45,13 @@ import { forkParked } from "../../serverActivation.ts";
 import * as PeerForwarding from "../PeerForwarding.ts";
 import * as PeerLinks from "../PeerLinks.ts";
 import * as HandoffGit from "./HandoffGit.ts";
+
+const legacyThreadImport = Tool.make("t3_thread_import", {
+  parameters: OrchestratorMcpThreadImportInput,
+  success: OrchestratorMcpThreadImportResult,
+  failure: OrchestratorMcpFailure,
+  failureMode: "return",
+});
 
 /** What the thread there starts with, unless the move names its own. */
 const DEFAULT_CONTINUATION =
@@ -407,39 +417,34 @@ const make = Effect.gen(function* () {
             );
       const attachmentId =
         packed === undefined ? undefined : yield* upload(scope, handoff.environmentId, packed);
-      const importThere = forwarding.call(
-        scope,
-        ProjectToolkit.tools.t3_thread_import,
-        handoff.environmentId,
-        {
-          source: {
-            environmentId: hereId,
-            threadId,
-            handoffId: handoff.handoffId,
-          },
-          projectId,
-          title: thread.title,
-          modelSelection: thread.modelSelection,
-          runtimeMode: yield* modeWithinLink(handoff.environmentId, thread.runtimeMode),
-          interactionMode: thread.interactionMode,
-          messages: yield* conversation(threadId),
-          continuationPrompt:
-            handoff.continuationPrompt ??
-            (packed === undefined
-              ? "This thread was moved here with its conversation. Continue where it left off."
-              : DEFAULT_CONTINUATION),
-          ...(packed === undefined || attachmentId === undefined
-            ? {}
-            : {
-                bundle: {
-                  attachmentId,
-                  branch: packed.branch,
-                  tip: packed.tip,
-                  snapshot: packed.snapshot,
-                },
-              }),
+      const importThere = forwarding.call(scope, legacyThreadImport, handoff.environmentId, {
+        source: {
+          environmentId: hereId,
+          threadId,
+          handoffId: handoff.handoffId,
         },
-      );
+        projectId,
+        title: thread.title,
+        modelSelection: thread.modelSelection,
+        runtimeMode: yield* modeWithinLink(handoff.environmentId, thread.runtimeMode),
+        interactionMode: thread.interactionMode,
+        messages: yield* conversation(threadId),
+        continuationPrompt:
+          handoff.continuationPrompt ??
+          (packed === undefined
+            ? "This thread was moved here with its conversation. Continue where it left off."
+            : DEFAULT_CONTINUATION),
+        ...(packed === undefined || attachmentId === undefined
+          ? {}
+          : {
+              bundle: {
+                attachmentId,
+                branch: packed.branch,
+                tip: packed.tip,
+                snapshot: packed.snapshot,
+              },
+            }),
+      });
       // Persist the fence before sending an import whose reply may be lost.
       if (handoff.confirmingImport !== true) {
         yield* setHandoff(

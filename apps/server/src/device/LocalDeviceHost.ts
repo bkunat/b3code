@@ -37,6 +37,7 @@ import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 import { writeFileStringAtomically } from "@t3tools/shared/atomicWrite";
 import * as ServerConfig from "../config.ts";
 import * as ProcessRunner from "../processRunner.ts";
+import { localAgentDeviceEnvironment, writeLocalAgentDeviceDefaults } from "./AgentDeviceShim.ts";
 import { releaseAgentDeviceSession } from "./AgentDeviceTarget.ts";
 import * as DeviceHost from "./DeviceHost.ts";
 import { makeDeviceHubOperations } from "./DeviceHubOperations.ts";
@@ -170,6 +171,33 @@ const androidSdk = Effect.gen(function* () {
   return { root: null, adb: false, emulator: false };
 });
 
+const defaultXcodeDeveloperDir = "/Applications/Xcode.app/Contents/Developer";
+
+const fallbackDeveloperDirectory = Effect.fn("LocalDeviceHost.fallbackDeveloperDirectory")(
+  function* () {
+    if ((yield* HostProcess.Platform) !== "darwin") return undefined;
+    const fs = yield* FileSystem.FileSystem;
+    const path = yield* Path.Path;
+    const hasSimctl = (directory: string) =>
+      fs
+        .exists(path.join(directory, "usr", "bin", "simctl"))
+        .pipe(Effect.orElseSucceed(() => false));
+    if (!(yield* hasSimctl(defaultXcodeDeveloperDir))) return undefined;
+    const runner = yield* ProcessRunner.ProcessRunner;
+    const selected = yield* runner
+      .run({
+        command: "/usr/bin/xcode-select",
+        args: ["--print-path"],
+        timeout: "5 seconds",
+      })
+      .pipe(
+        Effect.map((result) => (result.code === 0 ? result.stdout.trim() : "")),
+        Effect.orElseSucceed(() => ""),
+      );
+    return selected && (yield* hasSimctl(selected)) ? undefined : defaultXcodeDeveloperDir;
+  },
+);
+
 const deviceHostEnvironment = (
   environment: NodeJS.ProcessEnv,
   sdkRoot: string | null,
@@ -267,8 +295,23 @@ export const make = Effect.fn("LocalDeviceHost.make")(function* () {
     Effect.provideService(HostProcess.Environment, environment),
     Effect.provideService(HostProcess.Platform, hostPlatform),
   );
+  const xcodeFallback = yield* Effect.cached(
+    fallbackDeveloperDirectory().pipe(
+      Effect.provideService(FileSystem.FileSystem, fs),
+      Effect.provideService(Path.Path, path),
+      Effect.provideService(ProcessRunner.ProcessRunner, runner),
+      Effect.provideService(HostProcess.Platform, hostPlatform),
+    ),
+  );
+  const environmentForSdk = Effect.fn("LocalDeviceHost.environmentForSdk")(function* (
+    sdkRoot: string | null,
+  ) {
+    const developerDirectory = environment.DEVELOPER_DIR ?? (yield* xcodeFallback);
+    const env = deviceHostEnvironment(environment, sdkRoot, hostPlatform, path);
+    return developerDirectory === undefined ? env : { ...env, DEVELOPER_DIR: developerDirectory };
+  });
   const currentHostEnvironment = currentSdk.pipe(
-    Effect.map((sdk) => deviceHostEnvironment(environment, sdk.root, hostPlatform, path)),
+    Effect.flatMap((sdk) => environmentForSdk(sdk.root)),
   );
   const startLock = yield* Semaphore.make(1);
   const runningRef = yield* Ref.make<RunningHost | null>(null);
@@ -585,6 +628,25 @@ export const make = Effect.fn("LocalDeviceHost.make")(function* () {
     return yield* decodeDaemonFile(raw);
   });
 
+  const currentAgentDeviceEnvironment = Effect.gen(function* () {
+    const stateDir = agentDeviceStateDir(path, config.stateDir);
+    const defaults = yield* writeLocalAgentDeviceDefaults(stateDir).pipe(
+      Effect.provideService(FileSystem.FileSystem, fs),
+      Effect.provideService(Path.Path, path),
+    );
+    return {
+      ...localAgentDeviceEnvironment(yield* currentHostEnvironment),
+      AGENT_DEVICE_CONFIG: defaults,
+      AGENT_DEVICE_STATE_DIR: stateDir,
+      AGENT_DEVICE_DAEMON_SERVER_MODE: "http",
+      // Disable the five-minute idle timeout; the server owns shutdown.
+      AGENT_DEVICE_DAEMON_IDLE_TIMEOUT_MS: "0",
+      AGENT_DEVICE_NO_UPDATE_NOTIFIER: "1",
+      FORCE_COLOR: "0",
+      NO_COLOR: "1",
+    };
+  });
+
   const startAgentDeviceDaemon = Effect.fn("LocalDeviceHost.startAgentDeviceDaemon")(function* (
     agentTool: Pick<DeviceToolPaths, "entryPath">,
     nodePath: string,
@@ -597,16 +659,6 @@ export const make = Effect.fn("LocalDeviceHost.make")(function* () {
     const stateDir = agentDeviceStateDir(path, config.stateDir);
     yield* fs.makeDirectory(stateDir, { recursive: true }).pipe(Effect.ignore);
     const existing = yield* readDaemonFile().pipe(Effect.option);
-    const daemonEnvironment: NodeJS.ProcessEnv = {
-      ...(yield* currentHostEnvironment),
-      AGENT_DEVICE_STATE_DIR: stateDir,
-      AGENT_DEVICE_DAEMON_SERVER_MODE: "http",
-      // Disable the five-minute idle timeout; the server owns shutdown.
-      AGENT_DEVICE_DAEMON_IDLE_TIMEOUT_MS: "0",
-      AGENT_DEVICE_NO_UPDATE_NOTIFIER: "1",
-      FORCE_COLOR: "0",
-      NO_COLOR: "1",
-    };
     const toEndpoint = (
       file: typeof AgentDeviceDaemonFile.Type,
     ): DeviceHost.AgentDeviceEndpoint => ({
@@ -634,12 +686,19 @@ export const make = Effect.fn("LocalDeviceHost.make")(function* () {
       // the pinned CLI retires it, which that CLI does only while the daemon holds no work.
       if (!alive) yield* fs.remove(daemonFilePath(), { force: true }).pipe(Effect.ignore);
     }
+    const daemonEnvironment = yield* currentAgentDeviceEnvironment.pipe(
+      Effect.mapError(
+        (cause) =>
+          new DeviceHost.DeviceHostError({ hostId, step: "configuring agent tools", cause }),
+      ),
+    );
     // No `daemon start` exists; `devices` is the cheapest command that starts and awaits it.
     const runResult = yield* runner
       .run({
         command: nodePath,
         args: [agentTool.entryPath, "devices", "--json"],
         env: daemonEnvironment,
+        extendEnv: false,
         timeout: Duration.millis(DAEMON_READY_TIMEOUT_MS),
         timeoutBehavior: "timedOutResult",
       })
@@ -718,7 +777,7 @@ export const make = Effect.fn("LocalDeviceHost.make")(function* () {
       AGENT_DEVICE_VERSION,
     ]);
     if (!entryPath) return;
-    const hostEnvironment = yield* currentHostEnvironment;
+    const hostEnvironment = yield* currentAgentDeviceEnvironment;
     const nodePath = yield* resolveNodeExecutable("Local device support", hostEnvironment).pipe(
       Effect.provideService(HostProcess.Platform, hostPlatform),
     );
@@ -731,7 +790,8 @@ export const make = Effect.fn("LocalDeviceHost.make")(function* () {
         "--state-dir",
         agentDeviceStateDir(path, config.stateDir),
       ],
-      env: { ...hostEnvironment, AGENT_DEVICE_NO_UPDATE_NOTIFIER: "1" },
+      env: hostEnvironment,
+      extendEnv: false,
       timeout: Duration.seconds(10),
       timeoutBehavior: "timedOutResult",
     });
@@ -900,25 +960,29 @@ export const make = Effect.fn("LocalDeviceHost.make")(function* () {
   const run: DeviceHost.DeviceHostReady["run"] = (command, args, options) =>
     currentSdk.pipe(
       Effect.flatMap((sdk) =>
-        runner.run({
-          command:
-            command === "emulator" && sdk.root
-              ? path.join(
-                  sdk.root,
-                  "emulator",
-                  hostPlatform === "win32" ? "emulator.exe" : "emulator",
-                )
-              : command,
-          args,
-          cwd: workingDirectory,
-          env: deviceHostEnvironment(environment, sdk.root, hostPlatform, path),
-          timeout: Duration.millis(options?.timeoutMs ?? 20_000),
-          timeoutBehavior: "timedOutResult",
-          ...(options?.stdin === undefined ? {} : { stdin: options.stdin }),
-          ...(options?.maxOutputBytes === undefined
-            ? {}
-            : { maxOutputBytes: options.maxOutputBytes }),
-        }),
+        environmentForSdk(sdk.root).pipe(
+          Effect.flatMap((env) =>
+            runner.run({
+              command:
+                command === "emulator" && sdk.root
+                  ? path.join(
+                      sdk.root,
+                      "emulator",
+                      hostPlatform === "win32" ? "emulator.exe" : "emulator",
+                    )
+                  : command,
+              args,
+              cwd: workingDirectory,
+              env,
+              timeout: Duration.millis(options?.timeoutMs ?? 20_000),
+              timeoutBehavior: "timedOutResult",
+              ...(options?.stdin === undefined ? {} : { stdin: options.stdin }),
+              ...(options?.maxOutputBytes === undefined
+                ? {}
+                : { maxOutputBytes: options.maxOutputBytes }),
+            }),
+          ),
+        ),
       ),
       Effect.map((result) => ({
         stdout: result.stdout,

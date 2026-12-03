@@ -17,6 +17,8 @@ import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
+import { McpSchema, McpServer } from "effect/ai";
 import * as Queue from "effect/Queue";
 import * as Stream from "effect/Stream";
 import * as TestClock from "effect/testing/TestClock";
@@ -31,7 +33,7 @@ import {
 
 import * as SessionStore from "../auth/SessionStore.ts";
 import * as McpHttpServer from "../mcp/McpHttpServer.ts";
-import type * as McpInvocationContext from "../mcp/McpInvocationContext.ts";
+import * as McpInvocationContext from "../mcp/McpInvocationContext.ts";
 import * as McpSessionRegistry from "../mcp/McpSessionRegistry.ts";
 import * as McpWebhookTransport from "../mcp/McpWebhookTransport.ts";
 import * as ServerSettings from "../serverSettings.ts";
@@ -128,7 +130,46 @@ type JsonRpcResponse = {
   readonly error?: { readonly code: number; readonly data?: unknown };
 };
 
-const serveWith = Effect.fnUntraced(function* (settings: { readonly workflowsEnabled: boolean }) {
+const webhookPrincipal = Effect.serviceOption(McpInvocationContext.McpInvocationContext).pipe(
+  Effect.flatMap((scope) => {
+    const client = Option.getOrUndefined(scope)?.client;
+    return client === undefined
+      ? Effect.fail(
+          new McpSchema.Forbidden({
+            message: "Webhook delivery needs an outside client's sign-in",
+          }),
+        )
+      : Effect.succeed(client.sessionId);
+  }),
+);
+
+/** Webhooks reach public addresses only, through a client pinned to the address it checked. */
+const layerWebhookTransport = Layer.unwrap(
+  Effect.gen(function* () {
+    const transport = McpWebhookTransport.make(yield* McpWebhookTransport.allowedHosts);
+    return Layer.merge(
+      Layer.succeed(McpServer.CallbackGuard, {
+        allowsPlaintext: transport.allowsPlaintext,
+        check: Effect.fn("McpHttpServer.webhookCallbackCheck")(function* (url: URL) {
+          return yield* transport
+            .check(url)
+            .pipe(Effect.mapError((error) => new McpServer.CallbackRejected(error)));
+        }),
+      }),
+      transport.layerClient,
+    );
+  }).pipe(Effect.orDie),
+);
+
+const layerEventsWithWebhooks = McpHttpServer.layerMilestoneEvents.pipe(
+  Layer.provide(McpServer.layerEventWebhooks({ principal: webhookPrincipal })),
+  Layer.provide(layerWebhookTransport),
+);
+
+const serveWith = Effect.fnUntraced(function* (
+  settings: { readonly workflowsEnabled: boolean },
+  callbackDelivery = true,
+) {
   const revoked = yield* Deferred.make<void>();
   const deliveries = yield* Queue.unbounded<Delivery>();
   const replies = new Set<Delivery["reply"]>();
@@ -156,7 +197,12 @@ const serveWith = Effect.fnUntraced(function* (settings: { readonly workflowsEna
     }, Effect.orDie),
   );
   yield* HttpRouter.serve(
-    Layer.merge(McpHttpServer.layerMcpTransport(McpHttpServer.layerMilestoneEvents), receiver).pipe(
+    Layer.merge(
+      McpHttpServer.layerMcpTransport(
+        callbackDelivery ? layerEventsWithWebhooks : McpHttpServer.layerMilestoneEvents,
+      ),
+      receiver,
+    ).pipe(
       Layer.provide(
         ConfigProvider.layer(
           ConfigProvider.fromEnv({
@@ -291,6 +337,15 @@ const layerTest = Layer.mergeAll(
   MilestoneHub.layer,
   NodeHttpServer.layerTest,
   Mac.layerWebCrypto.pipe(Layer.provide(SecureRandom.layerWebCrypto)),
+);
+
+it.effect("the runtime allows polling and streaming milestones without callback delivery", () =>
+  Effect.gen(function* () {
+    const { call } = yield* serveWith({ workflowsEnabled: true }, false);
+    const { events } = (yield* call("events/list")).result!;
+    expect(events).toHaveLength(12);
+    for (const event of events) expect(event.delivery).toEqual(["poll", "push"]);
+  }).pipe(Effect.provide(layerTest)),
 );
 
 it.effect("advertises the extension and lists each milestone type to outside clients only", () =>

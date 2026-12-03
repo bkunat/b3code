@@ -166,20 +166,6 @@ it.effect("a caller below the broadest mode reads runs but does not start or cha
   }),
 );
 
-it.effect("hook paths go only to a caller at the broadest mode", () =>
-  Effect.gen(function* () {
-    const hooks = [{ workflow: "release", name: "push", path: "/api/hooks/wf-release.push/token" }];
-    const read = (client: McpInvocationContext.McpClientCaller) =>
-      call({ action: "hooks" }).pipe(
-        Effect.provide(handlersWith({ hooks: Effect.succeed(hooks as never) }, { client })),
-      );
-    expect(yield* read(fullAccess)).toEqual({ hooks });
-    const refused = yield* read(supervised);
-    expect(refused).toMatchObject({ code: "capability_denied" });
-    expect(JSON.stringify(refused)).not.toContain("token");
-  }),
-);
-
 it.effect("under an administrator's ceiling, a caller at the ceiling starts runs", () =>
   Effect.gen(function* () {
     const start = { action: "start", workflow: "release", idempotencyKey: "trial" };

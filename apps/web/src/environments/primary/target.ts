@@ -1,7 +1,6 @@
 import { PRIMARY_LOCAL_ENVIRONMENT_ID, type DesktopEnvironmentBootstrap } from "@t3tools/contracts";
 import * as Schema from "effect/Schema";
 
-import { isLocalEnvironmentDisabled } from "../../localEnvironment";
 import { msg } from "gt-react";
 import { m } from "../../i18n/messages";
 
@@ -109,26 +108,8 @@ function normalizeBaseUrl(
   source: PrimaryEnvironmentTargetSource,
   urlKind: PrimaryEnvironmentUrlKind,
 ): string {
-  return parseTargetUrl({
-    rawValue,
-    baseUrl: window.location.origin,
-    source,
-    urlKind,
-  }).toString();
-}
-
-function swapBaseUrlProtocol(
-  rawValue: string,
-  nextProtocol: "http:" | "https:" | "ws:" | "wss:",
-  urlKind: PrimaryEnvironmentUrlKind,
-): string {
-  const url = parseTargetUrl({
-    rawValue,
-    baseUrl: window.location.origin,
-    source: "configured",
-    urlKind,
-  });
-  url.protocol = nextProtocol;
+  const url = parseTargetUrl({ rawValue, baseUrl: window.location.origin, source, urlKind });
+  assertLoopback(url, source);
   return url.toString();
 }
 
@@ -141,6 +122,16 @@ function normalizeHostname(hostname: string): string {
 
 export function isLoopbackHostname(hostname: string): boolean {
   return LOOPBACK_HOSTNAMES.has(normalizeHostname(hostname));
+}
+
+function assertLoopback(url: URL, source: PrimaryEnvironmentTargetSource): void {
+  if (!isLoopbackHostname(url.hostname) || !["http:", "ws:"].includes(url.protocol)) {
+    throw new PrimaryEnvironmentUrlInvalidError({
+      source,
+      urlKind: "http-base-url",
+      cause: new Error("B3 Code only connects to its local backend."),
+    });
+  }
 }
 
 function resolveHttpRequestBaseUrl(primaryTarget: PrimaryEnvironmentTarget): string {
@@ -183,41 +174,13 @@ function resolveHttpRequestBaseUrl(primaryTarget: PrimaryEnvironmentTarget): str
   return currentUrl.origin;
 }
 
-function resolveConfiguredPrimaryTarget(): PrimaryEnvironmentTarget | null {
-  const configuredHttpBaseUrl = import.meta.env.VITE_HTTP_URL?.trim() || undefined;
-  const configuredWsBaseUrl = import.meta.env.VITE_WS_URL?.trim() || undefined;
-
-  if (!configuredHttpBaseUrl && !configuredWsBaseUrl) {
-    return null;
-  }
-
-  // Match URL scheme case-folding so uppercase WSS cannot downgrade to plaintext.
-  const resolvedHttpBaseUrl =
-    configuredHttpBaseUrl ??
-    (configuredWsBaseUrl?.toLowerCase().startsWith("wss:")
-      ? swapBaseUrlProtocol(configuredWsBaseUrl, "https:", "websocket-base-url")
-      : swapBaseUrlProtocol(configuredWsBaseUrl!, "http:", "websocket-base-url"));
-  const resolvedWsBaseUrl =
-    configuredWsBaseUrl ??
-    (configuredHttpBaseUrl?.toLowerCase().startsWith("https:")
-      ? swapBaseUrlProtocol(configuredHttpBaseUrl, "wss:", "http-base-url")
-      : swapBaseUrlProtocol(configuredHttpBaseUrl!, "ws:", "http-base-url"));
-
-  return {
-    source: "configured",
-    target: {
-      httpBaseUrl: normalizeBaseUrl(resolvedHttpBaseUrl, "configured", "http-base-url"),
-      wsBaseUrl: normalizeBaseUrl(resolvedWsBaseUrl, "configured", "websocket-base-url"),
-    },
-  };
-}
-
 function resolveWindowOriginPrimaryTarget(): PrimaryEnvironmentTarget {
   const url = parseTargetUrl({
     rawValue: window.location.origin,
     source: "window-origin",
     urlKind: "http-base-url",
   });
+  assertLoopback(url, "window-origin");
   const httpBaseUrl = url.toString();
   if (url.protocol === "http:") {
     url.protocol = "ws:";
@@ -291,14 +254,14 @@ export function resolvePrimaryEnvironmentHttpUrl(
   return url.toString();
 }
 
-/** Null only for desktop with its local environment disabled; other hosts fall back to page origin. */
 export function readPrimaryEnvironmentTarget(): PrimaryEnvironmentTarget | null {
-  if (isLocalEnvironmentDisabled()) {
-    return null;
+  const desktop = resolveDesktopPrimaryTarget();
+  if (desktop !== null) return desktop;
+  if (window.desktopBridge !== undefined) {
+    throw new DesktopEnvironmentBootstrapIncompleteError({
+      hasHttpBaseUrl: false,
+      hasWsBaseUrl: false,
+    });
   }
-  return (
-    resolveDesktopPrimaryTarget() ??
-    resolveConfiguredPrimaryTarget() ??
-    resolveWindowOriginPrimaryTarget()
-  );
+  return resolveWindowOriginPrimaryTarget();
 }

@@ -31,7 +31,6 @@ import * as DesktopBackendPool from "../../backend/DesktopBackendPool.ts";
 import * as DesktopAppSettings from "../../settings/DesktopAppSettings.ts";
 import * as DesktopShellEnvironment from "../../shell/DesktopShellEnvironment.ts";
 import * as DesktopManagedPolicy from "../../app/DesktopManagedPolicy.ts";
-import * as DesktopWslEnvironment from "../../wsl/DesktopWslEnvironment.ts";
 import * as ElectronDialog from "../../electron/ElectronDialog.ts";
 import * as ElectronWindow from "../../electron/ElectronWindow.ts";
 import * as IpcChannels from "../channels.ts";
@@ -43,7 +42,6 @@ import {
   probeRemoteEditors,
   readMedia,
   syncHtmlFullscreen,
-  toLocalBackendPath,
 } from "./window.ts";
 
 const readyWslConfig: DesktopBackendManager.DesktopBackendStartConfig = {
@@ -105,9 +103,9 @@ describe("getLocalEnvironmentBootstraps", () => {
 
       assert.deepEqual(result, [
         {
-          id: "wsl:default",
-          label: "WSL (Ubuntu)",
-          runningDistro: "Ubuntu",
+          id: "primary",
+          label: "WSL (default distro)",
+          runningDistro: null,
           httpBaseUrl: "http://127.0.0.1:3774/",
           wsBaseUrl: "ws://127.0.0.1:3774/",
           bootstrapToken: "current-window-token",
@@ -131,19 +129,11 @@ describe("getLocalEnvironmentBootstraps", () => {
     ),
   );
 
-  it.effect("includes the token only once the backend has reported ready", () =>
+  it.effect("withholds the endpoint and token until the backend has proved readiness", () =>
     Effect.gen(function* () {
       const result = yield* getLocalEnvironmentBootstraps.handler();
 
-      assert.deepEqual(result, [
-        {
-          id: "wsl:default",
-          label: "WSL (Ubuntu)",
-          runningDistro: "Ubuntu",
-          httpBaseUrl: "http://127.0.0.1:3774/",
-          wsBaseUrl: "ws://127.0.0.1:3774/",
-        },
-      ]);
+      assert.deepEqual(result, []);
     }).pipe(
       Effect.provide(
         bootstrapsLayer([
@@ -158,108 +148,6 @@ describe("getLocalEnvironmentBootstraps", () => {
             }),
           },
         ]),
-      ),
-    ),
-  );
-
-  it.effect("publishes a pending bootstrap only while a transient retry is scheduled", () => {
-    const retryingConfig: DesktopBackendManager.DesktopBackendStartConfig = {
-      ...readyWslConfig,
-      preflightFailure: Option.some({
-        reason: "WSL probe timed out",
-        fatal: false,
-        retryLimit: 12,
-      }),
-    };
-    const retryingInstance: DesktopBackendManager.DesktopBackendInstance = {
-      ...defaultWslInstance,
-      currentConfig: Effect.succeedSome(retryingConfig),
-      snapshot: Effect.succeed({
-        desiredRunning: true,
-        ready: false,
-        activePid: Option.none(),
-        restartAttempt: 2,
-        restartScheduled: true,
-      }),
-    };
-
-    return Effect.gen(function* () {
-      const result = yield* getLocalEnvironmentBootstraps.handler();
-      assert.deepEqual(result, [
-        {
-          id: "wsl:default",
-          label: "WSL (default distro)",
-          runningDistro: null,
-          httpBaseUrl: null,
-          wsBaseUrl: null,
-        },
-      ]);
-    }).pipe(Effect.provide(bootstrapsLayer([retryingInstance])));
-  });
-
-  it.effect("omits a bounded transient bootstrap after retries stop", () => {
-    const stoppedInstance: DesktopBackendManager.DesktopBackendInstance = {
-      ...defaultWslInstance,
-      currentConfig: Effect.succeedSome({
-        ...readyWslConfig,
-        preflightFailure: Option.some({
-          reason: "WSL probe timed out",
-          fatal: false,
-          retryLimit: 12,
-        }),
-      }),
-      snapshot: Effect.succeed({
-        desiredRunning: false,
-        ready: false,
-        activePid: Option.none(),
-        restartAttempt: 12,
-        restartScheduled: false,
-      }),
-    };
-
-    return Effect.gen(function* () {
-      const result = yield* getLocalEnvironmentBootstraps.handler();
-      assert.deepEqual(result, []);
-    }).pipe(Effect.provide(bootstrapsLayer([stoppedInstance])));
-  });
-});
-
-describe("toLocalBackendPath", () => {
-  const { runningDistro: _, ...windowsConfig } = readyWslConfig;
-  it.effect("converts paths through wslpath only for backends running in WSL", () =>
-    Effect.gen(function* () {
-      const convert = (backendId: string, path = "C:\\Users\\me\\project") =>
-        toLocalBackendPath.handler({ backendId, path });
-      assert.strictEqual(yield* convert("primary"), "C:\\Users\\me\\project");
-      assert.strictEqual(yield* convert("wsl:default"), "/drives/c/Users/me/project");
-      assert.strictEqual(yield* convert("wsl:missing"), null);
-      assert.strictEqual(
-        yield* convert("wsl:default", "\\\\wsl.localhost\\ubuntu\\home\\me\\repo"),
-        "/home/me/repo",
-      );
-      assert.strictEqual(yield* convert("wsl:default", "\\\\wsl$\\Debian\\home\\me\\repo"), null);
-      assert.strictEqual(
-        yield* convert("primary", "\\\\wsl$\\Debian\\home\\me\\repo"),
-        "\\\\wsl$\\Debian\\home\\me\\repo",
-      );
-    }).pipe(
-      Effect.provide(
-        Layer.mergeAll(
-          DesktopBackendPool.layerTest([
-            {
-              ...defaultWslInstance,
-              id: DesktopBackendManager.BackendInstanceId("primary"),
-              currentConfig: Effect.succeedSome(windowsConfig),
-            },
-            defaultWslInstance,
-          ]),
-          DesktopWslEnvironment.layerTest({
-            windowsToWslPath: (distro, windowsPath) =>
-              distro === "Ubuntu" && windowsPath === "C:\\Users\\me\\project"
-                ? Option.some("/drives/c/Users/me/project")
-                : Option.none(),
-          }),
-        ),
       ),
     ),
   );
@@ -446,7 +334,7 @@ describe("pickProjectFavicon", () => {
     }),
   );
 
-  it.effect("does not open a picker while the local environment is off", () =>
+  it.effect("opens the picker even if upstream local execution was disabled", () =>
     Effect.gen(function* () {
       const pickFiles = vi.fn(() => Effect.succeed(["/pictures/icon.png"]));
       const result = yield* pickProjectFavicon.handler("/project").pipe(
@@ -458,8 +346,8 @@ describe("pickProjectFavicon", () => {
         ),
       );
 
-      assert.strictEqual(result, null);
-      assert.strictEqual(pickFiles.mock.calls.length, 0);
+      assert.strictEqual(result, "/pictures/icon.png");
+      assert.strictEqual(pickFiles.mock.calls.length, 1);
     }),
   );
 });

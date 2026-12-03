@@ -65,6 +65,14 @@
         "src/provider/testFixtures/*.mjs",
         // graphqlgen reads its config.
         "graphql.config.ts",
+        // B3 retains upstream commands and the held-webhook worker for merges.
+        "src/cli/auth.ts",
+        "src/cli/environment.ts",
+        "src/cli/serviceLauncher.ts",
+        "src/cli/servicePreflight.ts",
+        "src/cli/triage.ts",
+        "src/relay/HeldHooksWaker.ts",
+        "src/triage/TriageService.ts",
       ],
       // The generated operations export every selection's class.
       "ignoreIssues": { "**/*.graphql.ts": ["exports", "types", "namespaceMembers"] },
@@ -97,15 +105,52 @@
         "src/preview-pip-preload.ts!",
         "src/mac-permission-preload.ts!",
         "src/preview/Annotation.css!",
+        // Upstream desktop IPC roots omitted from B3's handler registration.
+        "src/ipc/methods/appActivation.ts",
+        "src/ipc/methods/cliCommand.ts",
+        "src/ipc/methods/connectionCatalog.ts",
       ],
       // The injected runtime resolves Playwright by string; release tooling runs
       // electron-builder from this workspace, outside its package scripts.
-      "ignoreDependencies": ["playwright-core", "electron-builder"],
+      "ignoreDependencies": [
+        "playwright-core",
+        "electron-builder",
+        // Keep upstream Clerk dependencies in the checkout for merges and packaging tooling.
+        "@clerk/electron",
+        "@clerk/electron-passkeys",
+        "electron-store",
+      ],
     },
     "apps/web": {
       // Worktree setup (scripts/setup-worktree.ts) runs this directly, and evidence
       // fixtures run under node.
-      "entry": ["src/epubPreviewMain.tsx!", "scripts/warm-dep-cache.ts", "test/fixtures/**/*.mjs"],
+      "entry": [
+        "src/epubPreviewMain.tsx!",
+        "scripts/warm-dep-cache.ts",
+        "test/fixtures/**/*.mjs",
+        // Upstream-only UI roots retained for merges. Knip still traverses their imports.
+        "src/components/CommandPalettePortForwardItems.tsx",
+        "src/components/ConnectDeviceApprovalCoordinator.tsx",
+        "src/components/HostedEmptyState.tsx",
+        "src/components/chat/GuestShareControls.tsx",
+        "src/components/chat/ThreadHandoffDialog.tsx",
+        "src/components/chat/guestShareAvailability.ts",
+        "src/components/chat/useAutoBalanceUpdateBanner.tsx",
+        "src/components/clerk/BrowserManagedAuthShell.tsx",
+        "src/components/clerk/ElectronManagedAuthShell.tsx",
+        "src/components/clerk/T3ConnectSidebarSignIn.tsx",
+        "src/components/cloud/ConnectOnboardingDialog.tsx",
+        "src/components/cloud/RelayClientInstallDialog.tsx",
+        "src/components/promptLinks/HostedPromptLinkLanding.tsx",
+        "src/components/settings/BrowserImportWizard.tsx",
+        "src/components/settings/ConnectionsSettings.tsx",
+        "src/components/settings/DeviceSourcesSettings.tsx",
+        "src/components/settings/MobileAppSettingsRow.tsx",
+        "src/components/settings/ProviderWizardAuthenticationStep.tsx",
+        "src/components/settings/UpdateTrackSwitchDialog.tsx",
+        "src/legalLinks.ts",
+        "src/state/previewTunnel.ts",
+      ],
       // UI component modules are copied and adapted as cohesive sets. Keep their
       // named subcomponents even before they have callers; the file audit still
       // reports an entire component module when nothing imports it.

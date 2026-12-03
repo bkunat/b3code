@@ -62,9 +62,10 @@ it.effect.each([
     );
     const tab = yield* manager.open({ threadId, url: "http://localhost:3000" });
     const layerDependencies = Layer.mergeAll(
-      PreviewAutomationBroker.layer.pipe(
-        Layer.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
-      ),
+      Layer.effect(
+        PreviewAutomationBroker.PreviewAutomationBroker,
+        PreviewAutomationBroker.make,
+      ).pipe(Layer.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
       Layer.succeed(Preview.PreviewManager, manager),
       Layer.succeed(McpInvocationContext.McpInvocationContext, scope),
       McpToolAccessTestkit.liveThreadsLayer,

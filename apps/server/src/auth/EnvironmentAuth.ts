@@ -658,6 +658,7 @@ export class EnvironmentAuth extends Context.Service<
        * refused when "revoke all others" has run since.
        */
       readonly approvedAtRevocationCount?: number;
+      readonly ttl?: Duration.Duration;
     }) => Effect.Effect<
       {
         readonly sessionId: AuthSessionId;
@@ -829,6 +830,26 @@ export const make = Effect.gen(function* () {
   const config = yield* ServerConfig.ServerConfig;
   const managedPolicy = yield* ManagedPolicy.ManagedPolicy;
   const devAuth = resolveReusableDevAuth(config);
+  const localOnly = managedPolicy.effectiveDocument !== undefined;
+  const localSessionSubject = (subject: string) =>
+    subject === "desktop-bootstrap" ||
+    subject === INTERNAL_ADMINISTRATIVE_BOOTSTRAP_SUBJECT ||
+    subject === "reusable-dev-token" ||
+    subject === "cli" ||
+    subject === DEFAULT_SESSION_SUBJECT;
+  const rejectRemoteSession = <Session extends SessionStore.VerifiedSession>(session: Session) =>
+    localOnly &&
+    (!localSessionSubject(session.subject) ||
+      (session.client.ipAddress !== undefined && !isLocalLoopbackHost(session.client.ipAddress)))
+      ? Effect.fail(
+          new ServerAuthInvalidCredentialError({
+            diagnostic: "B3 Code requires a local session.",
+          }),
+        )
+      : Effect.succeed(session);
+  const localBootstrapOptions = localOnly
+    ? { requiredSubject: INTERNAL_ADMINISTRATIVE_BOOTSTRAP_SUBJECT }
+    : {};
 
   const authenticateToken = (
     token: string,
@@ -848,6 +869,7 @@ export const make = Effect.gen(function* () {
       ),
       mapSessionVerificationErrors,
       Effect.flatMap(rejectMcpClientAudience),
+      Effect.flatMap(rejectRemoteSession),
       Effect.map((session) => ({
         sessionId: session.sessionId,
         subject: session.subject,
@@ -1013,7 +1035,7 @@ export const make = Effect.gen(function* () {
             Effect.mapError((cause) => new ServerAuthSessionCredentialValidationError({ cause })),
           );
     const grant = yield* bootstrapCredentials
-      .consume(credential)
+      .consume(credential, localBootstrapOptions)
       .pipe(Effect.mapError(toBootstrapExchangeError));
     const session = yield* issueUnlessOthersRevokedSince(
       revocationsAtStart,
@@ -1067,22 +1089,30 @@ export const make = Effect.gen(function* () {
     | ServerAuthConnectApprovalPendingError
   > => {
     if (!devAuth?.matches(credential)) {
-      return bootstrapCredentials.consume(credential, input).pipe(
-        Effect.catchTags({
-          BootstrapCredentialConnectApprovalPendingError: (pending) =>
-            recordConnectRequest(pending.pairingLinkId, input?.requestMetadata).pipe(
-              Effect.andThen(Effect.fail(new ServerAuthConnectApprovalPendingError({}))),
-            ),
-        }),
-        Effect.mapError((cause) =>
-          cause._tag === "BootstrapCredentialScopeNotGrantedError"
-            ? new ServerAuthScopeNotGrantedError({})
-            : cause._tag === "ServerAuthConnectApprovalPendingError" ||
-                cause._tag === "ServerAuthConnectDevicesError"
-              ? cause
-              : toBootstrapExchangeError(cause),
-        ),
-      );
+      return bootstrapCredentials
+        .consume(credential, {
+          ...localBootstrapOptions,
+          ...input,
+          ...(localOnly && input?.allowedSubject !== undefined
+            ? { requiredSubject: input.allowedSubject }
+            : {}),
+        })
+        .pipe(
+          Effect.catchTags({
+            BootstrapCredentialConnectApprovalPendingError: (pending) =>
+              recordConnectRequest(pending.pairingLinkId, input?.requestMetadata).pipe(
+                Effect.andThen(Effect.fail(new ServerAuthConnectApprovalPendingError({}))),
+              ),
+          }),
+          Effect.mapError((cause) =>
+            cause._tag === "BootstrapCredentialScopeNotGrantedError"
+              ? new ServerAuthScopeNotGrantedError({})
+              : cause._tag === "ServerAuthConnectApprovalPendingError" ||
+                  cause._tag === "ServerAuthConnectDevicesError"
+                ? cause
+                : toBootstrapExchangeError(cause),
+          ),
+        );
     }
     return sessions.verify(credential).pipe(
       mapSessionVerificationErrors,
@@ -1123,6 +1153,11 @@ export const make = Effect.gen(function* () {
   const renewAccessToken: EnvironmentAuth["Service"]["renewAccessToken"] = Effect.fn(
     "EnvironmentAuth.renewAccessToken",
   )(function* (accessToken, proofKeyThumbprint, consumeProof) {
+    if (localOnly) {
+      yield* sessions
+        .verify(accessToken)
+        .pipe(mapSessionVerificationErrors, Effect.flatMap(rejectRemoteSession));
+    }
     const session = yield* sessions
       .renew(accessToken, {
         proofKeyThumbprint,
@@ -1331,10 +1366,12 @@ export const make = Effect.gen(function* () {
   const approveConnectDevice: EnvironmentAuth["Service"]["approveConnectDevice"] = (
     pairingLinkId,
   ) =>
-    bootstrapCredentials.approveConnectRequest(pairingLinkId).pipe(
-      Effect.mapError((cause) => new ServerAuthConnectDevicesError({ cause })),
-      Effect.withSpan("EnvironmentAuth.approveConnectDevice"),
-    );
+    localOnly
+      ? Effect.succeed(false)
+      : bootstrapCredentials.approveConnectRequest(pairingLinkId).pipe(
+          Effect.mapError((cause) => new ServerAuthConnectDevicesError({ cause })),
+          Effect.withSpan("EnvironmentAuth.approveConnectDevice"),
+        );
 
   const connectRequestsShowingCode: EnvironmentAuth["Service"]["connectRequestsShowingCode"] =
     Effect.fn("EnvironmentAuth.connectRequestsShowingCode")(function* (verificationCode) {
@@ -1351,14 +1388,17 @@ export const make = Effect.gen(function* () {
     });
 
   const listConnectDevices: EnvironmentAuth["Service"]["listConnectDevices"] = () =>
-    bootstrapCredentials.listConnectDevices().pipe(
-      Effect.mapError((cause) => new ServerAuthConnectDevicesError({ cause })),
-      Effect.withSpan("EnvironmentAuth.listConnectDevices"),
-    );
+    localOnly
+      ? Effect.succeed([])
+      : bootstrapCredentials.listConnectDevices().pipe(
+          Effect.mapError((cause) => new ServerAuthConnectDevicesError({ cause })),
+          Effect.withSpan("EnvironmentAuth.listConnectDevices"),
+        );
 
   const revokeConnectDevice: EnvironmentAuth["Service"]["revokeConnectDevice"] = Effect.fn(
     "EnvironmentAuth.revokeConnectDevice",
   )(function* (proofKeyThumbprint) {
+    if (localOnly) return false;
     return yield* Effect.gen(function* () {
       const removed = yield* bootstrapCredentials
         .revokeConnectDevice(proofKeyThumbprint)
@@ -1592,7 +1632,11 @@ export const make = Effect.gen(function* () {
         if (websocketTicket && websocketTicket.trim().length > 0) {
           const session = yield* sessions
             .verifyWebSocketToken(websocketTicket)
-            .pipe(mapSessionVerificationErrors, Effect.flatMap(rejectMcpClientAudience));
+            .pipe(
+              mapSessionVerificationErrors,
+              Effect.flatMap(rejectMcpClientAudience),
+              Effect.flatMap(rejectRemoteSession),
+            );
           if (session.audience !== undefined && session.audience !== use) {
             return yield* new ServerAuthInvalidCredentialError({
               diagnostic: `WebSocket ticket was issued for the ${session.audience} route.`,
@@ -1666,7 +1710,11 @@ export const make = Effect.gen(function* () {
       mapSessionVerificationErrors,
       Effect.flatMap(
         Effect.fnUntraced(function* (session) {
-          if (session.subject !== MCP_CLIENT_SUBJECT || session.method !== "bearer-access-token") {
+          if (
+            session.subject !== MCP_CLIENT_SUBJECT ||
+            session.method !== "bearer-access-token" ||
+            (localOnly && session.peerLink === true)
+          ) {
             return yield* new ServerAuthInvalidCredentialError({
               diagnostic: "Only MCP client sessions are accepted here.",
             });
@@ -1709,12 +1757,19 @@ export const make = Effect.gen(function* () {
   });
 
   const issueMcpClientSession: EnvironmentAuth["Service"]["issueMcpClientSession"] = (input) => {
+    if (localOnly && input.peerLink) {
+      return Effect.fail(
+        new ServerAuthSessionTokenIssueError({
+          cause: "Linked environments are unavailable in B3 Code.",
+        }),
+      );
+    }
     const issue = sessions
       .issue({
         subject: MCP_CLIENT_SUBJECT,
         method: "bearer-access-token",
         scopes: mcpClientScopes(input.access),
-        ttl: MCP_CLIENT_SESSION_TTL,
+        ttl: input.ttl ?? MCP_CLIENT_SESSION_TTL,
         ...(input.access === "read-only" ? {} : { runtimeModeCeiling: input.access }),
         peerLink: input.peerLink,
         client: { ...input.client, label: input.label, deviceType: "bot" },
@@ -1759,10 +1814,12 @@ export const make = Effect.gen(function* () {
       Effect.withSpan("EnvironmentAuth.consumeMcpApprovalCode"),
     );
 
-  yield* revokePairedClientsThePolicyDisallows(managedPolicy, {
-    sessions,
-    pairingLinks: bootstrapCredentials,
-  });
+  if (!localOnly) {
+    yield* revokePairedClientsThePolicyDisallows(managedPolicy, {
+      sessions,
+      pairingLinks: bootstrapCredentials,
+    });
+  }
 
   return EnvironmentAuth.of({
     getDescriptor: Effect.fn("EnvironmentAuth.getDescriptor")(function () {

@@ -15,6 +15,7 @@ import { BUILT_IN_DRIVERS } from "../provider/builtInDrivers.ts";
 import * as ManagedPolicy from "./ManagedPolicy.ts";
 import { disallowedDriverReason, providerHostEnvironment } from "./managedProviders.ts";
 import * as ManagedSettings from "./managedSettings.ts";
+import * as ManagedLimits from "./managedLimits.ts";
 
 it.layer(NodeServices.layer)("ManagedPolicy.load", (it) => {
   const loadFrom = (contents: string | undefined) =>
@@ -31,6 +32,75 @@ it.layer(NodeServices.layer)("ManagedPolicy.load", (it) => {
     Effect.gen(function* () {
       const policy = yield* loadFrom(undefined);
       assert.isUndefined(policy.summary);
+    }),
+  );
+
+  it.effect("enforces B3 restrictions with no policy file", () =>
+    Effect.gen(function* () {
+      const policy = ManagedPolicy.restrictToB3(yield* loadFrom(undefined));
+      assert.isUndefined(policy.document);
+      assert.isTrue(ManagedLimits.allowsAuthPolicy(policy, "desktop-managed-local"));
+      assert.isTrue(ManagedLimits.allowsAuthPolicy(policy, "loopback-browser"));
+      assert.isFalse(ManagedLimits.allowsAuthPolicy(policy, "unsafe-no-auth"));
+      assert.isFalse(ManagedLimits.allowsRemoteClients(policy));
+      assert.isFalse(ManagedLimits.allowsConnect(policy));
+      for (const capability of ["webhookTasks", "telemetry", "previewTunnel"] as const) {
+        assert.equal(ManagedPolicy.deniedBy(policy, capability), "B3 Code");
+      }
+      assert.equal(policy.summary?.limits?.updates?.mode, "off");
+      assert.isUndefined(ManagedPolicy.deniedBy(policy, "worktreeLayoutCommands"));
+    }),
+  );
+
+  it.effect("keeps installed limits while dropping unsupported grants", () =>
+    Effect.gen(function* () {
+      const original = yield* loadFrom(
+        JSON.stringify({
+          schemaVersion: 1,
+          organization: "Example Corp",
+          limits: {
+            clients: ["desktop", "remote"],
+            connect: true,
+            telemetry: true,
+            previewTunnel: true,
+            webhookTasks: true,
+            updates: { mode: "auto" },
+            maxRuntimeMode: "approval-required",
+            worktreeLayoutCommands: false,
+          },
+          settings: {
+            "storageCleanup.logsAfterDays": { value: 30, locked: true },
+          },
+        }),
+      );
+      const policy = ManagedPolicy.restrictToB3(original);
+      assert.strictEqual(policy.document, original.document);
+      assert.isTrue(ManagedLimits.allowsAuthPolicy(policy, "desktop-managed-local"));
+      assert.isFalse(ManagedLimits.allowsAuthPolicy(policy, "loopback-browser"));
+      assert.isFalse(ManagedLimits.allowsRemoteClients(policy));
+      assert.isFalse(ManagedLimits.allowsConnect(policy));
+      assert.equal(policy.summary?.limits?.maxRuntimeMode, "approval-required");
+      assert.equal(policy.summary?.limits?.telemetry, false);
+      assert.equal(policy.summary?.limits?.updates?.mode, "off");
+      assert.equal(ManagedPolicy.deniedBy(policy, "worktreeLayoutCommands"), "Example Corp");
+      assert.include(policy.summary?.lockedSettings ?? [], "storageCleanup.logsAfterDays");
+    }),
+  );
+
+  it.effect("does not substitute local clients when the installed policy allows only remote", () =>
+    Effect.gen(function* () {
+      const policy = ManagedPolicy.restrictToB3(
+        yield* loadFrom(
+          JSON.stringify({
+            schemaVersion: 1,
+            organization: "Example Corp",
+            limits: { clients: ["remote"] },
+          }),
+        ),
+      );
+      assert.isFalse(ManagedLimits.allowsAuthPolicy(policy, "desktop-managed-local"));
+      assert.isFalse(ManagedLimits.allowsAuthPolicy(policy, "loopback-browser"));
+      assert.isFalse(ManagedLimits.allowsRemoteClients(policy));
     }),
   );
 

@@ -47,7 +47,7 @@ it.effect("subagent threads stored under a legacy id keep it when re-derived", (
   }),
 );
 
-it.live("spawns the __cursor-sdk-worker CLI fast path and shuts down cleanly on close", () =>
+it.live("uses B3 CLI help for the retired Cursor worker entrypoint", () =>
   Effect.scoped(
     Effect.gen(function* () {
       const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
@@ -55,7 +55,7 @@ it.live("spawns the __cursor-sdk-worker CLI fast path and shuts down cleanly on 
       const executable = yield* HostProcess.ExecutablePath;
       const entry = yield* path.fromFileUrl(new URL("../bin.ts", import.meta.url));
       const handle = yield* spawner.spawn(
-        ChildProcess.make(executable, [entry, "__cursor-sdk-worker"], {
+        ChildProcess.make(executable, [entry, "__cursor-sdk-worker", "--help"], {
           stdin: { stream: "pipe", endOnDone: false },
           stdout: "pipe",
           stderr: "pipe",
@@ -68,12 +68,7 @@ it.live("spawns the __cursor-sdk-worker CLI fast path and shuts down cleanly on 
       const stdout = yield* handle.stdout.pipe(Stream.decodeText(), Stream.mkString);
       const exitCode = Number(yield* handle.exitCode);
       assert.strictEqual(exitCode, 0);
-      assert.deepStrictEqual(JSON.parse(stdout.trim()), {
-        type: "response",
-        id: 1,
-        ok: true,
-        result: null,
-      });
+      assert.include(stdout, "Run B3 Code on this machine");
     }),
   ).pipe(Effect.provide(NodeServices.layer)),
 );

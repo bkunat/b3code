@@ -102,7 +102,6 @@ import { cn } from "~/lib/utils";
 import { useBrowserSurfaceStore } from "~/browser/browserSurfaceStore";
 import { usePreviewSession } from "./usePreviewSession";
 import { ZoomIndicator } from "./ZoomIndicator";
-import { AgentBrowserCursor } from "./AgentBrowserCursor";
 import { PreviewFindBar } from "./PreviewFindBar";
 import {
   findActiveBrowserRecordingRuntimeTabId,
@@ -273,7 +272,6 @@ export function PreviewView({
   const showEmptyState = navStatus._tag === "Idle";
   const serverStreamPending =
     isServerTab && !showEmptyState && !isUnreachable && serverStreamSettledTabId !== runtimeTabId;
-  const controller = desktopOverlay?.controller ?? "none";
   const viewport = snapshot?.viewport ?? FILL_PREVIEW_VIEWPORT;
   const browserDefaults = useBrowserDefaults();
   // IPC interprets undefined profile ids as all profiles.
@@ -934,17 +932,6 @@ export function PreviewView({
   );
   const pageOverlays = (
     <>
-      {runtimeTabId &&
-      desktopOverlay &&
-      !showEmptyState &&
-      !isUnreachable &&
-      !activeRecordingTabIds.has(runtimeTabId) ? (
-        <AgentBrowserCursor
-          tabId={runtimeTabId}
-          zoomFactor={layoutZoomFactor}
-          controller={controller}
-        />
-      ) : null}
       {find && canFindInPage && find.tabId === runtimeTabId ? (
         <PreviewFindBar
           key={find.tabId}

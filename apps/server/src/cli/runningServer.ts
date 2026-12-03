@@ -11,7 +11,12 @@ import * as HttpClientError from "effect/http/HttpClientError";
 import * as HttpClientRequest from "effect/http/HttpClientRequest";
 import * as HttpApiClient from "effect/http-api/HttpApiClient";
 
-import * as EnvironmentAuth from "../auth/EnvironmentAuth.ts";
+import {
+  B3_CLI_ROUTE_PREFIX,
+  B3RuntimeIdentityError,
+  acquireB3CliSession,
+  verifyB3Runtime,
+} from "../b3RuntimeIdentity.ts";
 import * as ServerConfig from "../config.ts";
 import * as ProcessRunner from "../processRunner.ts";
 import * as ServerOwnership from "../serverOwnership.ts";
@@ -40,24 +45,53 @@ export class RunningServerNoReplyError extends Schema.TaggedError<RunningServerN
 
 export type ServerClient = HttpApiClient.ForApi<typeof EnvironmentHttpApi>;
 
-// The scope revokes the session; the TTL bounds it if that never runs.
-const SESSION_TTL = Duration.minutes(2);
 const REQUEST_TIMEOUT = Duration.seconds(30);
 
-/** A client of the server at `origin`, signed in as a short-lived session for the scope. */
+/** A short-lived client for a B3 backend verified against this data directory. */
 export const serverClient = Effect.fn("RunningServer.serverClient")(function* (
   origin: string,
   scopes: ReadonlyArray<AuthEnvironmentScope>,
 ) {
-  const environmentAuth = yield* EnvironmentAuth.EnvironmentAuth;
-  const session = yield* Effect.acquireRelease(
-    environmentAuth.issueSession({ scopes, subject: "cli", label: "t3 cli", ttl: SESSION_TTL }),
-    ({ sessionId }) => environmentAuth.revokeSession(sessionId).pipe(Effect.ignore({ log: true })),
-  );
+  const config = yield* ServerConfig.ServerConfig;
+  const running = yield* readLiveServerRuntimeState(config.serverRuntimeStatePath);
+  if (Option.isNone(running) || running.value.origin !== origin) {
+    return yield* new B3RuntimeIdentityError({ origin });
+  }
+  const ownerId = yield* verifyB3Runtime(running.value);
+  return yield* issueVerifiedServerClient(origin, ownerId, scopes);
+});
+
+const issueVerifiedServerClient = Effect.fn("RunningServer.issueVerifiedServerClient")(function* (
+  origin: string,
+  ownerId: string,
+  scopes: ReadonlyArray<AuthEnvironmentScope>,
+) {
+  const authorization = yield* acquireB3CliSession(origin, ownerId, {
+    kind: "environment",
+    scopes,
+  });
   return yield* HttpApiClient.make(EnvironmentHttpApi, {
-    baseUrl: origin,
-    transformClient: HttpClient.mapRequest(HttpClientRequest.bearerToken(session.token)),
-  }).pipe(Effect.provide(FetchHttpClient.layer));
+    baseUrl: origin + B3_CLI_ROUTE_PREFIX,
+    transformClient: HttpClient.mapRequest(
+      HttpClientRequest.setHeader("authorization", authorization),
+    ),
+  }).pipe(
+    Effect.provide(FetchHttpClient.layer),
+    Effect.provideService(FetchHttpClient.RequestInit, { redirect: "error" }),
+  );
+});
+
+export const guardWritableState = Effect.fn("RunningServer.guardWritableState")(function* (
+  statePath: string,
+) {
+  const running = yield* readLiveServerRuntimeState(statePath);
+  if (Option.isSome(running)) {
+    yield* verifyB3Runtime(running.value);
+    return;
+  }
+  yield* ServerOwnership.acquireServerOwnership(statePath).pipe(
+    Effect.provide(ProcessRunner.layer),
+  );
 });
 
 // The request never reached a server, so it changed nothing there.
@@ -113,8 +147,10 @@ export const changeState = Effect.fn("RunningServer.changeState")(function* <A, 
   const running = yield* readLiveServerRuntimeState(serverRuntimeStatePath);
   if (Option.isNone(running)) return yield* changeLocally(Effect.fail);
   const { origin } = running.value;
-  return yield* serverClient(origin, scopes).pipe(
+  const ownerId = yield* verifyB3Runtime(running.value);
+  return yield* issueVerifiedServerClient(origin, ownerId, scopes).pipe(
     Effect.flatMap(viaServer),
+    Effect.provideService(FetchHttpClient.RequestInit, { redirect: "error" }),
     Effect.timeout(REQUEST_TIMEOUT),
     Effect.scoped,
     // A refused connection reached no server, so the lock decides whether one still runs.

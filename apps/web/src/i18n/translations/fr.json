@@ -6474,22 +6474,15 @@
   "caa7eab3d2b45bf3": [["environment"], " n’est pas connecté."],
   "8f9283941fb0dbdb": "L’environnement sélectionné n’est pas connecté.",
   "5fc39e81d8249875": "Environnements",
-  "a20baba0c6f9c47f": "Connecter un environnement",
-  "5480cdeb9795f7a1": "Aucun environnement connecté ne peut ajouter de projet",
   "abd95723403df0ca": ["Nouveau fil dans ", ["project"]],
   "7ad1ff3a368cfe88": "Nouveau fil dans...",
   "571ffaa4bc0b1432": "Nouveau fil sans projet",
-  "9a9813c9ac981d18": "Trier un ticket",
-  "e11e974339bb75ad": "Un agent examine un problème de T3 Code et vous aide à ouvrir un ticket",
   "f6386ab1adfc0f0a": "Rechercher dans le fil actuel",
   "0a11016604287688": "Rechercher dans la page du navigateur",
-  "1e4799a24780496c": "Copier le lien du prompt",
-  "e7c030ee935e6eff": "Copier le lien du prompt avec le dépôt et le modèle",
   "39314babd17a059d": "Copier le lien de la PR",
   "646a8bc95b317f8c": "Copier le fil",
   "a9d175e987c826db": "Associer une pull request au fil",
   "521642b9445bb6f1": "Afficher les éléments associés",
-  "ee6c5844f9bfa854": "Partager avec un invité",
   "2d3d7b18b952105e": "Redémarrer la session de l’agent",
   "9f8126ae246984b2": "La session de l’agent va redémarrer",
   "d9bbb9ad8b910a4f": "Votre prochain message redémarre l’agent. Cette conversation est conservée.",
@@ -8384,7 +8377,6 @@
   "3c857a9759c68dc6": "Régénération…",
   "a63790d180d14271": "Régénérer le titre",
   "9d28d58651b90271": "Marquer comme non lu",
-  "73b1134b02efda15": "Continuer sur une autre machine…",
   "c3f232dde5df8094": "Afficher tous les projets",
   "67e4f470a455ad23": ["Filtrer par ", ["project"]],
   "be9c6f9e4e9bd781": "Transformer en projet",
@@ -8441,14 +8433,10 @@
     ["appVersion"],
     ", puis réessayez."
   ],
-  "c491de1edb2de01a": "Connectez-vous à T3 Connect pour connecter cet environnement.",
-  "1ffd2114f5398807": "La session T3 Connect est indisponible.",
   "584160a2f4e6cbc8": [
     "Impossible de charger l’identifiant principal de l’app desktop : ",
     ["cause"]
   ],
-  "a35015b99f6767d7": "Les environnements SSH ne sont disponibles que dans l’app desktop.",
-  "56bf3393b6277ba5": ["Impossible de déconnecter l’environnement SSH : ", ["cause"]],
   "286aeaf4c29719a2": ["Le backend local de l’app desktop ", ["id"], " n’est pas encore prêt."],
   "e0481a08ad44c426": ["Impossible d’ouvrir le catalogue de connexions local : ", ["cause"]],
   "4a07bc71be027b42": ["Impossible de lire le catalogue de connexions local : ", ["cause"]],
@@ -8647,17 +8635,7 @@
   "80d6f348b2263cd0": "Paramètre enregistré sur certains environnements",
   "e75521c17d51ef09": ["Enregistré sur ", ["environments"], "."],
   "5ddd22b70b76ed3e": "Ouvrir dans le panneau latéral",
-  "8d739f39efade9eb": ["Copie impossible. Saisissez plutôt ", ["command"], "."],
-  "5d3ec9d6b326fe06": "Impossible de lancer le tri",
-  "39c2d2c7b54388eb": [
-    ["description"],
-    " Exécutez plutôt ",
-    ["command"],
-    " dans un terminal sur cette machine."
-  ],
   "540d71acaee1e158": "T3 Code n’a pas pu ouvrir de nouveau fil.",
-  "6e01e12de3f3f856": "Cette machine ne peut pas démarrer de fils sans projet.",
-  "2154e532c4f5d9e7": "Lancement du tri…",
   "73a5d7d37a9886ae": "Actions sur le fil indisponibles",
   "26510fdbb3f18bcb": "Ce fil n’est pas encore chargé.",
   "bc7f37aa902e403d": "Impossible d’archiver tant que le fournisseur est actif.",
@@ -10627,15 +10605,11 @@
   "320889a026aa8c2a": ["Ajout d’un worktree de ", ["name"], "..."],
   "e89974d6fdbe5552": "Retirer de ce fil",
   "562eeedc0de805fe": "Aucun autre dépôt",
-  "261dc1d79b08bab9": ["Impossible de rediriger le port ", ["port"]],
   "b59db11faa0ed7ac": "Impossible d’ouvrir l’aperçu",
   "db2ab9179ba7afa9": "Impossible d’arrêter le serveur",
   "09592a930d28bb13": "Serveurs",
-  "df16ec348abc57fe": ["Redirigé vers :", ["port"]],
   "7e061a21f32d4640": "Agent",
   "96dbbbeda9fe9308": "Terminal",
-  "934e34d29c3f289b": ["Arrêter de rediriger localhost:", ["port"]],
-  "91c91cc1064bd723": ["Rediriger localhost:", ["port"], " vers cette machine"],
   "09756246b4f00416": ["Arrêter localhost:", ["port"]],
   "e6724ed783ed298b": [
     "Ouvrir dans le panneau du navigateur. ",
@@ -10645,15 +10619,6 @@
     },
     " pour votre navigateur."
   ],
-  "b24eb03e35d6ddef": [
-    "Redirigé vers localhost:",
-    {
-      "i": 1,
-      "v": "v"
-    },
-    " sur cette machine. Clique pour arrêter."
-  ],
-  "92347683e33e9f02": "Rediriger vers cette machine, pour toute app ici",
   "3c7763243445b28d": "Arrêter le serveur",
   "2eb5dc55455e0d27": "(réponse vide)",
   "afe99176d9110617": "Créer un fork depuis cette réponse",
@@ -10850,22 +10815,7 @@
   "72c2bd3bc227aba3": "Normale",
   "75cdbffdefbbae3a": "Mode Ultrafast activé",
   "79c3a186139f8c86": "Mode Fast activé",
-  "a772b49a38a3db40": "Qu’est-ce qui n’a pas marché ?",
-  "0cb5a221e9e13a4e": "L’agent lit ici les journaux et le code source de T3 Code, et demande avant d’appliquer un correctif ou de publier quoi que ce soit.",
-  "b29e1856c4aab31f": "Cette machine",
-  "275a97b4af3c6482": "Copier la commande, pour un terminal",
   "e7588632064e0364": "Copié",
-  "b5d49146d29126c6": [
-    "ou exécutez",
-    {
-      "t": "code",
-      "i": 1,
-      "c": {
-        "i": 2,
-        "v": "v"
-      }
-    }
-  ],
   "46119b67f9a0235a": ["Reprise ", ["time"]],
   "d476966d0432c477": ["Réinitialisé ", ["time"]],
   "48ccf4190b671dc7": ["Réinitialisation ", ["time"]],
@@ -11408,22 +11358,11 @@
   "ca4a81232e0343af": "Impossible d’envoyer le message de la discussion annexe.",
   "31cc4741c77c0b87": "Impossible de reconnecter l’environnement",
   "652f4d960cad23e0": "Échec de la reconnexion.",
-  "491887c4084c9d9a": "Impossible de déconnecter le serveur",
-  "edf6969e56e3b571": "Échec de la déconnexion.",
   "bc57fdef2cf44507": ["Serveur ", ["environment"]],
-  "b83f5703f97a76a1": "serveur",
-  "d64269d2c1506700": "Masquer les fils de ce serveur. Réactivez-le dans Environnements.",
-  "b06850d51cab5711": [["environment"], " attend d’approuver cet appareil"],
   "a6528cf818473317": [["environment"], " se reconnecte"],
   "03f60bfa49fac05f": [["environment"], " est hors ligne"],
   "231ebd12f91c2ba1": "Réessayer maintenant",
   "79be67c8885af022": "Se reconnecter",
-  "48ce6c77a1a4c1a7": ["Impossible de mettre à jour le serveur ", ["environment"]],
-  "58c3051c49053aca": ["Mise à jour du serveur ", ["environment"]],
-  "4ed36b1c42bbf339": "Impossible de mettre à jour le serveur",
-  "8ebd39a6456ca0d9": "Mise à jour du serveur",
-  "56f4a07d3a111330": "Réessayer",
-  "9d743826a077a1dd": "Déconnecter le serveur",
   "ae38902a1e844e8a": "Échec du changement de checkout",
   "47858a23ae75e538": "Checkout changé, mais le fil n’a pas pu être mis à jour",
   "61538f025c25d18f": "Échec de l’arrêt du travail en arrière-plan.",
@@ -11821,8 +11760,6 @@
   "d9a71f3db685cb0e": "Actualiser les appareils",
   "1d372f6d555dde3c": "Arrêter tous les appareils",
   "3c8e70455c369887": "Appareil 3D interactif. Faites glisser l’écran pour interagir. Faites glisser en dehors ou balayez avec deux doigts pour le faire tourner.",
-  "fc9a8783613f5081": "Autorisez cet environnement à ouvrir des simulateurs et des émulateurs, qu’ils tournent ici ou sur un hôte d’appareils distant.",
-  "9fa4d45e31fe286c": "Autorisez les nouvelles sessions d’agent de cet environnement à démarrer et contrôler des appareils locaux et distants, avec les outils nécessaires configurés automatiquement.",
   "3a467d9d088f83f8": "La liste des appareils Android est peut-être incomplète. Vérifiez l’hôte d’appareils et réessayez.",
   "46bd7ce240cbac30": ["La prise en charge de ", ["platform"], " n’a pas été détectée."],
   "875caeaf69c5bb78": [
@@ -12867,11 +12804,6 @@
     ]
   ],
   "7f07dbeb56cf7789": ["Impossible de vérifier à nouveau les projets. ", ["error"]],
-  "37594e7aadec2c39": "Téléphone",
-  "a561dea696a57dbd": "App T3 Code pour iPhone et Android",
-  "d555ef79e7e50037": "Vérifier T3 Connect",
-  "13cf23e550bff7c3": "T3 Connect est activé, mais l’app ne parvient pas à joindre cet ordinateur.",
-  "2a87380f9cfca8b4": "Connecté. Partagez cet ordinateur pour que l’app puisse le joindre.",
   "1f756cddcf5cbbd2": "Impossible d’enregistrer la configuration de Codex",
   "cbd74fb932556cd7": "Vérifiez la commande, puis appuyez sur Enter pour l’exécuter.",
   "e0d076c5eb27f9e9": "Impossible d’ouvrir le terminal de configuration.",
@@ -12919,7 +12851,6 @@
     ]
   ],
   "e91952ce5869d80c": "maintenant",
-  "edf393ff951b533a": "Bienvenue dans T3 Code",
   "85e54785ad23f0a9": [
     "Configuration de",
     " ",
@@ -12935,26 +12866,6 @@
   ],
   "216ab7514aea1d61": "Commencer sans agent",
   "501ce2d99da8bfd1": "Configurez un agent pour commencer.",
-  "b089e0792d542bed": [
-    "T3 Code collecte des données d’utilisation du produit pseudonymisées pour améliorer l’app. Pour vous désinscrire, consultez la",
-    " ",
-    {
-      "t": "a",
-      "i": 1,
-      "c": "politique de confidentialité"
-    },
-    "."
-  ],
-  "b33f35083757b42c": [
-    "Consultez la",
-    " ",
-    {
-      "t": "a",
-      "i": 1,
-      "c": "politique de confidentialité"
-    },
-    "."
-  ],
   "f77d000c0710f066": "Activer",
   "4ed27bf946e504db": "Configurer",
   "d45aa3e45e1f98e3": [
@@ -12965,17 +12876,7 @@
     },
     "…"
   ],
-  "41c978af6006ea19": "Plus d’agents dans l’ACP Registry",
-  "2e2db5059c528f47": "Parcourir",
   "53d6f3510e1d2505": "Importez vos projets",
-  "01c6bbc1f4d6794d": [
-    "T3 Code peut lire votre historique de sessions ",
-    {
-      "i": 1,
-      "v": "v"
-    },
-    " pour trouver les dossiers dans lesquels vous avez travaillé et leurs remotes git."
-  ],
   "f38cfff76578bff1": "Trouver mes projets",
   "1c90379ba4454864": "Afficher aussi mes statistiques d’utilisation de ces agents, ce qui peut lire leur connexion pour vérifier les limites",
   "2b05cda909713662": [
@@ -12993,12 +12894,6 @@
       "v": "v"
     }
   ],
-  "0070a15f6b693068": "Utilisez T3 Code sur votre téléphone",
-  "37c66042ce1906da": "Scannez avec votre téléphone pour obtenir l’app.",
-  "1b4364ef89b07f35": "Impossible de vérifier T3 Connect.",
-  "7b10d40dd15938e5": "Votre téléphone peut joindre cet ordinateur. Connectez-vous à l’app avec le même compte.",
-  "8330812e7b81f020": "T3 Connect est activé pour cet ordinateur. Connectez-vous à l’app avec le même compte.",
-  "b625d6ba3be34a56": "Connectez-vous à T3 Connect ici, puis dans l’app avec le même compte.",
   "2eb756ce7da7d95d": "Prêt",
   "fc05a3512bf05489": "Vérification…",
   "8ea6b18a95b11d41": [
@@ -13016,36 +12911,6 @@
     "dans ce terminal."
   ],
   "9d9b9624c7bd95df": "Autres dossiers",
-  "cf0f6af764c149e2": [
-    "Ajouté à ",
-    {
-      "i": 1,
-      "v": "v"
-    },
-    ". Ouvrez un nouveau terminal pour utiliser",
-    " ",
-    {
-      "t": "code",
-      "i": 2,
-      "c": "t3"
-    },
-    "."
-  ],
-  "aa11fcec9c893353": [
-    "Utilisez ",
-    {
-      "t": "code",
-      "i": 1,
-      "c": "t3"
-    },
-    " depuis n’importe quel terminal. Ajoute une ligne à",
-    " ",
-    {
-      "i": 2,
-      "v": "v"
-    },
-    "."
-  ],
   "f5d986fad54b4670": "Ajouter au PATH",
   "7f5a37821edc1814": "Autorisé",
   "86a2917f997a6e61": "Autoriser",
@@ -15375,29 +15240,17 @@
   "26be4b5c77d7d068": "L’ID d’instance doit commencer par une lettre et n’utiliser que des lettres, des chiffres, '-' ou '_'.",
   "1353c99d1abbf66b": ["Une instance nommée '", ["id"], "' existe déjà."],
   "b32fc56bbecf4451": ["Espace de travail ", ["provider"]],
-  "a9985abc10c7d5b5": "L’exécutable est obligatoire.",
-  "6d514bae93eaa6c6": "Sélectionnez un ACP ou configurez-en un manuellement.",
-  "41f5ded3b43327ed": "Commande ACP locale",
-  "f2c54a3cbb70d886": "ACP local",
   "4d4bae0235d33bf5": "Impossible d’ajouter l’instance du fournisseur",
   "bdd4f321d5e8a584": "La mise à jour des paramètres a échoué.",
   "6b2748dff14da0f2": "Instance du fournisseur ajoutée",
   "2d287723ff1c491a": ["L’instance ", ["provider"], " '", ["instanceId"], "' a été ajoutée."],
   "df0b1926f0b24578": "Ajouter un fournisseur",
   "c269e209043238c5": "Afficher plus",
-  "f26ff5861e819ae9": "Plus de fournisseurs",
-  "b52d5696e3dd83ca": "Saisir manuellement",
-  "c3f9fa259cdecbbd": ["Exécuter un exécutable ACP installé sur ", ["environment"], "."],
-  "75f79257fbe9b637": "Saisissez un ID du registre officiel et, si besoin, un exécutable local ou un remplacement d’authentification.",
-  "27fc1a3908e0c7bd": ["Ouvrir la documentation de ", ["name"], " (", ["id"], ")"],
-  "9d8cb9dccddedf93": ["Ouvrir le code source de ", ["name"], " (", ["id"], ")"],
-  "bc0c8d53701032db": "Source",
   "b4f559305d53abfa": "Libellé",
   "f127c8501fcc93c3": "ex. Travail",
   "92dc35c84197a455": "Couleur d’accent",
   "a32bedfa7112003e": "Repère facultatif affiché dans le sélecteur.",
   "a48b34d1adb829b6": "Ajout...",
-  "90678cefd1e1704a": "Continuer vers la connexion",
   "8e7ed4a9fd24edb6": "Ajouter une instance",
   "7d7b55d8d56519b0": [
     "Ajoutez un compte ou configurez un fournisseur sur ",
@@ -15407,9 +15260,6 @@
     },
     "."
   ],
-  "87885e38700e366f": "Ou choisissez dans l’ACP Registry",
-  "2b69552f9e747c4e": "Rechercher dans le registre",
-  "9588289bb956e0d6": "Documentation",
   "100e99f08fd3ab4b": "Affiché dans la liste des fournisseurs.",
   "e628a0c1626b11b1": "ID d’instance",
   "dc87902396b8ade4": "Lettres, chiffres, '-' ou '_'.",
@@ -16922,7 +16772,6 @@
   "82af8a0e0d14fc69": "URL de recherche personnalisée",
   "31d7676b713825e4": "Utilisez %s à l’emplacement des termes de recherche.",
   "a34a786b38317a5a": "Saisissez une URL http ou https contenant %s. En attendant, les recherches utilisent DuckDuckGo.",
-  "990d57f287b68a18": "Un clic sur un lien de pull request l’ouvre dans T3 Code. Désactivez cette option pour ouvrir ces liens comme les autres, sur votre hébergeur git.",
   "7db68e9926f245ec": "Réinitialiser l’ouverture des pull requests dans T3 Code à la valeur par défaut",
   "90aa1603550454ad": "Ouvrir les pull requests dans T3 Code",
   "62017ef7b25bf4cd": "Paramètres des appareils non enregistrés dans tous les environnements",
@@ -16930,9 +16779,6 @@
   "b54d5742ca89d371": "Mettre à jour",
   "7d9ac56125829eb1": "Vérifier les versions",
   "5be9c337d69e3d16": "Accès des agents aux appareils",
-  "94ef5d5a3b46989b": "Autorise les agents de ce projet à utiliser le navigateur partagé. S’applique au prochain démarrage de la session de l’agent.",
-  "b8769de4131b9f99": "Autorise les agents à utiliser le navigateur partagé. Les projets peuvent remplacer ce paramètre.",
-  "02115dc63dd76d95": "Réinitialiser l’accès par défaut au navigateur à la valeur par défaut",
   "cc274ca68179cb42": "Accès des agents au navigateur",
   "3d0196e1070ccbe0": "Affiche l’aperçu flottant quand un agent ouvre un navigateur ou un appareil, sauf si l’agent indique le contraire, et quand vous fermez le panneau de droite.",
   "764b9b9c1633148c": "Réinitialiser l’affichage automatique de l’aperçu flottant à la valeur par défaut",
@@ -16949,8 +16795,6 @@
   "0a50dcfccedd6ac3": "Connectez-vous à un environnement pour effacer les données du profil",
   "f0d321812ac7d718": "Suppression…",
   "f49e36698fbde6b1": "Supprimer le profil",
-  "f63f7adfba08c279": "Impossible d’ouvrir les Réglages Système",
-  "973682dea38b30bc": "Ouvrez manuellement Confidentialité et sécurité → Accès complet au disque.",
   "6ab3d09cfcebe160": "Navigation",
   "b67fe984ae0fbbf8": "Enregistrements",
   "fedb5397301d3392": "Remplir le panneau",
@@ -16973,12 +16817,6 @@
     }
   ],
   "093c68324c1b1280": "Ajouter un profil",
-  "1f404c456e5b2a0b": "Profil vierge",
-  "d7671e975097e9e4": "Vous avez atteint la limite de profils",
-  "a56f001b70acbcf6": "Importer depuis",
-  "8911e269f60273b8": "Recherche de navigateurs…",
-  "31188371d185c25a": "Aucun navigateur pris en charge trouvé",
-  "c34451bfdacbb0a5": "Connectez-vous à un environnement pour importer des cookies",
   "c7bc4b65e857c63e": "Effacer les cookies et le cache",
   "78dd698804a59bd5": "Supprimer le profil et ses données",
   "17167cfc58aefeb5": [
@@ -17164,7 +17002,6 @@
   "ccc1e5c173b087a2": "Barre latérale classique (regrouper par projet)",
   "d15c3375b72fa1de": "Afficher les fils des dossiers sur deux lignes : le titre, puis les éléments que vous placez sur la carte de fil de la barre latérale dans Apparence.",
   "6601877529f4e924": "Lignes de dossier sur deux lignes",
-  "53d1365efb943e75": "Partagez un fil avec un invité qui le suit en direct dans un navigateur et envoie des messages que vous approuvez. Connectez-vous à T3 Connect pour utiliser les liens invités.",
   "8d64869059ad6f90": "Liens invités",
   "1c1929d5704758d3": "Environnements associés",
   "612cd1682e2c6ea7": "Exécutez des workflows en plusieurs étapes à partir des fichiers du dossier workflows du répertoire T3 de ce serveur. Ouvrez-les depuis la palette de commandes. Tant que c'est désactivé, rien dans ce dossier ne s'exécute ; les exécutions attendent sa réactivation.",
@@ -17175,50 +17012,10 @@
   "bb45f1f3e73b1a88": "Mixte",
   "1fdf38562bbcf86e": "Affiche un prochain message suggéré dans la zone de saisie vide après un tour Claude ou Codex. Tab l’utilise. Chaque suggestion est une requête en cache supplémentaire sur votre forfait. Nécessite Codex 0.165+. Les fils Claude se mettent à jour au redémarrage.",
   "ab8c13ed56c1c28b": "Suggérer le prochain prompt",
-  "a9a30551ce8c448f": "Hôtes d’appareils Simlock",
   "852caba091be79ab": "Sur Mac, clone les nouveaux worktrees depuis une copie en cache dans le dossier T3 home au lieu d’écrire chaque fichier. Utilise le checkout Git normal quand ce n’est pas possible. La désactivation supprime le cache.",
   "eaa192350a5a77de": "Checkout rapide des worktrees",
   "c883c4e2a030429c": "Les machines sélectionnées utilisent des modes de retour des agents différents.",
   "81db114dcfa23e26": "Retours des agents",
-  "ec7623deed751c05": [
-    "Partagez un fil avec un invité qui le suit en direct dans un navigateur et envoie des messages que vous approuvez. Nécessite T3 Connect : connectez-vous et associez cette machine dans",
-    " ",
-    {
-      "t": "Link",
-      "i": 1,
-      "c": "Partage et accès"
-    },
-    ". La désactivation arrête tous les liens invités."
-  ],
-  "bff0033ea41eb38e": [
-    "Permet aux agents d’ici de travailler sur vos autres machines, et aux leurs de travailler ici. Activez l’option sur chaque machine, puis associez-les dans",
-    " ",
-    {
-      "t": "Link",
-      "i": 1,
-      "c": "Connexions"
-    },
-    ". Tant qu’elle est désactivée, rien de nouveau ne démarre via une association ; les tâches en cours se terminent."
-  ],
-  "ce6a3933a976ac7e": [
-    "Permet au panneau Appareils de louer des simulateurs et des émulateurs depuis votre propre pool",
-    " ",
-    {
-      "t": "a",
-      "i": 1,
-      "c": "Simlock"
-    },
-    ",",
-    " ",
-    "ajouté dans",
-    " ",
-    {
-      "t": "Link",
-      "i": 2,
-      "c": "Appareils"
-    },
-    ". Une version alpha susceptible de changer ou de casser. T3 Code n’installe jamais Simlock."
-  ],
   "3836976622328d61": "Ce que les agents d’ici peuvent faire là-bas",
   "b20c269e7ad96f42": "Un agent n’a jamais plus d’accès là-bas que son propre mode ici. Sans accès complet, il ne peut modifier que les fils lancés par cette association, pas les fils, projets ou paramètres propres à cette machine.",
   "3aea27773d2ebc38": "Autre adresse…",
@@ -18293,15 +18090,9 @@
   "fc52382a95ac165d": "En cours",
   "5ff891d376a6312e": "Réussie",
   "3151fa577f0a6433": "Échec",
-  "dd23ffb4bc888868": "L’API Presse-papiers n’est pas disponible pour copier l’URL du webhook.",
-  "8a239b0b1a372440": "Impossible de copier l’URL du webhook dans le presse-papiers.",
   "e0aa6fd386bfdbbc": "Nouveau fil à chaque exécution",
   "3f3e607fd236906e": "Un seul fil, qui poursuit la conversation",
   "e02b499dff691cd8": "Un seul fil, nouvelle session à chaque exécution",
-  "94b464736e552420": ["Chemin du filtre ", ["number"]],
-  "3fd00c81db91d7e3": ["Supprimer le filtre ", ["number"]],
-  "0b55e124bf2b5da8": ["Test du filtre ", ["number"]],
-  "19b2368587d9f9dc": ["Valeur du filtre ", ["number"]],
   "73bdcde8e15c5551": "Sélection indisponible",
   "6127c8cf5b30f592": "Tâche indisponible",
   "3061e50bc3dcb4ed": "Cette tâche a été supprimée ou appartient à un autre projet. Vérifiez votre filtre de projet.",
@@ -18314,35 +18105,8 @@
   "916cac37cfe13e64": "Cette action est irréversible.",
   "b0526919863fa87e": "Impossible de mettre à jour la tâche planifiée",
   "93efe2d31392f93f": "En pause",
-  "1c4e8f979f5fe1f0": "À l’écoute",
   "9eef6c4b1c023fee": ["Activer ", ["title"]],
   "8e922e5211799412": ["Actions pour ", ["title"]],
-  "8b56e0605e19e3dc": "Exécution planifiée",
-  "f0d49fad92e40d2e": "Prompt envoyé à l’agent",
-  "bb1b44f68d7576b1": "Exécution prévue à la fermeture de la fenêtre ; aucune exécution démarrée pour l’instant.",
-  "981734974dd1e4e5": "Aucune exécution n’a démarré pour cette requête.",
-  "c346cb0e2efc48cc": ["Espaces réservés vides : ", ["fields"]],
-  "35acdd5b785b9f56": "En-têtes",
-  "c4a5007af7ea4eb1": "Requête",
-  "87735bb456317f47": "Corps (tronqué)",
-  "d713a16db5371d65": "Corps",
-  "87a8aa2d2ec7fee1": [
-    [
-      "count",
-      "plural",
-      {
-        "one": [["count"], " espace réservé vide"],
-        "other": [["count"], " espaces réservés vides"]
-      }
-    ]
-  ],
-  "409dd3970272fe1c": "Renouveler cette URL de webhook ?",
-  "253f6d9237b130af": "L’URL actuelle cesse de fonctionner.",
-  "b8e05df72428d5ee": "Renouveler cette URL de webhook ? L’URL actuelle cesse de fonctionner.",
-  "54cb3102eb65bb64": "Impossible de renouveler l’URL du webhook",
-  "983199e7de9c8875": "URL du webhook",
-  "9d9564b7dc8eb3e2": "Conservées jusqu’à 24 heures pendant que cet environnement est hors ligne. ",
-  "58fca99c5b0a5f3a": "Transférées en direct. Les requêtes échouent pendant que cet environnement est hors ligne. ",
   "8ff45796457632f4": ["Fil ", ["id"]],
   "9d1b5fc49478c312": "Démarré par la première exécution",
   "1855d5d0f7f62b9e": "Chaque exécution démarre un nouveau fil avec l’espace de travail et le modèle ci-dessous.",
@@ -18356,9 +18120,6 @@
   "93b04434101c9bf1": "Rechercher dans tous les fils...",
   "541e21fa1e96b792": "La tâche planifiée est incomplète",
   "e27927a14d0cbb8a": "Ajoutez un titre, un prompt, un projet et un modèle.",
-  "a401b88ac0ef40f3": "Filtre non valide",
-  "c41d78e668dd462a": "Le secret de signature est requis",
-  "7d244941d6f1de30": "Saisissez l’en-tête de signature et le secret.",
   "4f24fa4f183c947d": "Intervalle non valide",
   "20ff7cde5d7004c3": "Saisissez un intervalle d’au moins une minute.",
   "5e234c337a1af33b": "Une fois n’est pas disponible ici",
@@ -18375,37 +18136,7 @@
   "855b8ea5de8616f2": "Chemin du checkout",
   "86d681e02962bb29": "Prompt",
   "e5e19dc51cb59522": "Que doit faire l’agent à chaque exécution ?",
-  "01782108a7ae1111": [
-    ["webhookDenial"],
-    " Passez cette tâche sur une heure ou un intervalle, ou désactivez-la, pour l’enregistrer."
-  ],
-  "a8803e28c879f5a2": [
-    "Chaque requête exécute le prompt. Utilisez ",
-    ["bodyPath"],
-    ", ",
-    ["headerName"],
-    ", ",
-    ["queryName"],
-    ", ",
-    ["body"],
-    " ou ",
-    ["request"],
-    " dans le prompt ; seul ce qu’il nomme parvient à l’agent."
-  ],
-  "8df605370a81a1fa": "Ignorer les requêtes de plus de",
-  "dc16de3948864be0": "minutes, facultatif",
-  "731eb6db78ec1eeb": "Exécuter chaque requête",
-  "80d426b3ede86087": "Clé de requête en double",
-  "805ab2a23801be1d": "modèle, facultatif",
-  "bd129acbdbfac7e9": "Clé de regroupement",
-  "3c4ed51259b1f89a": "Fenêtre de regroupement",
-  "f05dae4f9e2093dd": "secondes, 10–3600",
-  "9db33b41d0c1c895": "En-tête",
-  "4d1ce2c25d0cde77": "Préfixe",
-  "cfee91ca237c457d": "Encodage",
   "d8506254b2ca66a2": "Secret",
-  "0f9749e966e8230f": "Inchangé",
-  "b0ffaf688e9721b9": "Secret partagé",
   "62d0df8d35434fb6": "Jours d’exécution",
   "637537952d2b1f0a": [
     [
@@ -18419,8 +18150,6 @@
   ],
   "663236966ce34e4c": "Enregistrer la tâche",
   "732147fca729ea83": "Créer la tâche",
-  "5baf27d764acc26d": "N’exécute que si tous les filtres correspondent. Les autres requêtes sont journalisées comme filtrées. Séparez les valeurs « fait partie de » par des virgules ; une valeur ne peut pas contenir de virgule.",
-  "1abe7fdace9bed26": "Ajouter un filtre",
   "ce5c81a41b72193a": "Nouvelle tâche",
   "58d9625d53534eab": "Aucun environnement disponible",
   "5a8eb023f363e0d8": "Connectez un environnement pour gérer les tâches planifiées.",
@@ -18431,26 +18160,9 @@
       "i": 1
     }
   ],
-  "f2a687289f3b3c81": "Livraisons",
   "fdf273ca647a967f": "Supprimer",
-  "bb8f728be563f991": [
-    "Livraisons · ",
-    {
-      "i": 1,
-      "v": "v"
-    }
-  ],
-  "9bb9879a90bfb76d": "Requêtes récentes vers l’URL du webhook de cette tâche.",
-  "53f3f42caf314bb9": "Chargement de la livraison…",
-  "f906d0b2fa139ae0": "Signature vérifiée",
-  "5cc9980a293fe634": "Chargement des livraisons…",
-  "a2caf8e617dec086": "Aucune requête pour l’instant.",
-  "97528ac911519be9": "L’URL apparaît après l’enregistrement.",
-  "6402ef271989506f": "Renouveler",
-  "3c09847599f21f92": "Modifier dans Partage et accès",
   "e5ba045957d50f0e": "Aucun fil trouvé.",
   "3099b310230e538b": "Supprimer le fil supprime aussi cette tâche.",
-  "f225597751185044": "Exécute un prompt automatiquement à intervalle régulier, à heure fixe, une fois à une date donnée, ou à l’appel d’un webhook.",
   "fa1c2d60bf41ddc8": "Reconnectez cet environnement avant d’enregistrer.",
   "28cb9f31f17a303f": "Cette tâche planifiée n’existe plus.",
   "5a3f881a6bc1c4ff": "Créer un nouveau worktree",
@@ -18461,11 +18173,6 @@
   "ce1b005dfc83db03": "À une heure",
   "dac46f3c9d007f8b": "Une fois",
   "3a851981dc1fdfc4": "À intervalle",
-  "dff69f5877b71ab0": "Sur webhook",
-  "0d15db4c81851479": "Les requêtes avec la même clé ne s’exécutent qu’une fois en 7 jours.",
-  "a844a27ea5562bea": "Le regroupement exécute une fois la dernière charge utile quand la fenêtre ouverte par la première livraison se ferme. Les clés vides s’exécutent normalement.",
-  "3251afd79525a3fd": "Exiger une signature",
-  "c44384bc2871dca0": "Rejette les requêtes sans signature HMAC-SHA256 valide du corps.",
   "aceef99b454c3fd2": "Exécuter à",
   "06c1387ed52a09c7": "le",
   "c252355a8f2e8f2d": "Exécuter toutes les",
@@ -18634,32 +18341,9 @@
   "2fcaef7c15ea7ab2": "Impossible de confirmer la mise à jour",
   "a03f1edc7c67a30c": "La confirmation de la mise à jour a échoué.",
   "d37284be709c98cf": "Impossible d’installer la mise à jour",
-  "922783a6b2755f58": "L’installation a échoué.",
   "3ef224a6d1edb064": "Impossible de rechercher des mises à jour",
   "3bd99f4244a51051": "La recherche de mises à jour a échoué.",
-  "a2574f8f3909bcee": "Télécharger",
-  "4785cb44c3a35f8c": "À jour",
-  "93a0de7f3ff8287b": "Rechercher des mises à jour",
-  "68898ceffcc969e0": "Mise à jour disponible.",
-  "074d225fd9ccdd66": "Version actuelle de l’application.",
-  "57c78e9c8d07f649": [
-    ["policy"],
-    " Les builds Nightly ne sont pas disponibles ; passez à Stable pour continuer à recevoir les mises à jour."
-  ],
-  "ca076b96fd7c5815": [["policy"], " Les builds Nightly ne sont pas disponibles."],
-  "26ce9e63ab01b36f": [
-    [
-      "count",
-      "plural",
-      {
-        "one": [["count"], " machine exécute encore ", ["track"], "."],
-        "other": [["count"], " machines exécutent encore ", ["track"], "."]
-      }
-    ]
-  ],
-  "f6e315143348a1ff": "Bascule cette app et chaque machine connectée dont la base de données est prise en charge par la version cible.",
   "22ebda96e6e5d30b": "Canal de mise à jour",
-  "8e331bd08e2e005e": "Change le canal de version de l’app hébergée.",
   "660d62a2c17be79f": "Thème",
   "0acdabe0cc54abe7": "Suivre le système",
   "a0e2f0f6d62630a3": "Mélange du thème",
@@ -18822,7 +18506,6 @@
   "c509b1f3f867965e": "Vérifie si des versions plus récentes des CLI de fournisseurs installées sont disponibles et récupère les mises à jour du catalogue de modèles. Désactivé, les nouveaux modèles peuvent ne pas apparaître.",
   "0f07e21a024523ec": "Réinitialiser la vérification des mises à jour des fournisseurs à la valeur par défaut",
   "be59e72e2dd9153b": "Vérifier les versions des fournisseurs",
-  "300f34b1fe2a3b6a": "Reprend automatiquement les fils interrompus après une mise à jour, un plantage ou un redémarrage de la machine dans les environnements sélectionnés.",
   "e65136ce506339f5": "Tous les environnements connectés sélectionnés doivent prendre en charge la reprise après redémarrage.",
   "2bcccc63d8bf9734": "Réinitialiser la reprise des fils après un redémarrage à la valeur par défaut",
   "648e1a87627b7bf8": "Empêche l’ordinateur de se mettre en veille pendant que les agents travaillent, puis le laisse se mettre en veille quand ils ont terminé. Fermer le capot d’un portable le met quand même en veille.",
@@ -18836,15 +18519,7 @@
     ["organization"],
     ". Certains paramètres et fonctionnalités suivent sa politique."
   ],
-  "f21837892a7c1322": "Voyez vos agents, importez des projets et configurez votre téléphone.",
   "4caaafb5bd6e5556": "Mentions légales",
-  "3f03f3e80b3c8c28": "Comment nous traitons vos données, y compris les données d’utilisation du produit pseudonymisées collectées par T3 Code.",
-  "839480a750be0623": ["Comment nous traitons vos données. ", ["telemetryOff"]],
-  "54519fa37a8ba2b2": "Mentions relatives aux dépendances, ressources et outils facultatifs utilisés par T3 Code.",
-  "e39a57514be028e9": "Consulter",
-  "7c0512387c3a42ea": "Stable",
-  "3476687eaa175b32": "Nightly",
-  "0dde92a0e2d0258a": "Dernière",
   "cbf6a6bbc17e75e1": "Affiche une notification quand un autre fil se termine, échoue ou attend une réponse ou une approbation pendant que l’app est active.",
   "83ca942c7163904f": "Regroupe les dépôts identiques de tous les environnements.",
   "609da998ca13521e": "Ordre des projets dans le sélecteur de la barre latérale et dans la palette de commandes.",
@@ -18867,7 +18542,6 @@
   "126a28a1ad4b2d57": "Connectez un environnement pour choisir son modèle de génération de texte.",
   "5fe5a45199fa9c07": "Aucun fournisseur de génération de texte disponible.",
   "99ceba64591c9257": "Voir les diagnostics",
-  "66647e8c8123a51f": "Voir la politique",
   "6d59e1e516e53d17": "Voir les licences",
   "717fd012104018c8": "Archivé",
   "d797fbfe831c7e34": "Ouvrir tous les environnements",
@@ -20648,7 +20322,6 @@
   "b5833e5aa46f8faa": "Partage et accès",
   "aba29d437ae25c42": "Préférences",
   "6eefc4a4a2fea182": "Code",
-  "b35682794f0edef1": "Connexions",
   "b9ffed6cd6a28aed": ["Comptes et jeton ", ["label"]],
   "867dca6444e71536": ["Identifiants ", ["label"]],
   "02c2801b9dccd002": "tous fichiers locaux modifications non commitées fichiers suivis modifiés ignorés env sortie de build nettoyage",
@@ -20921,7 +20594,6 @@
   "5d79960ab601b701": "Choisir un raccourci",
   "2fbd421139ce3c29": "Revenir en arrière",
   "c4828c33d09ed09c": "Avancer",
-  "18600b36873c0a35": "Accueil T3 Code",
   "b1b6544a2908aef6": "Tickets",
   "883cb1fd1467ce6f": "Utilisation",
   "aba2fe3ecdb4e1ed": [
@@ -22359,5 +22031,25 @@
         "v": "v"
       }
     }
-  ]
+  ],
+  "a019cef3f7cc1389": "Ouvrir des simulateurs et des émulateurs sur ce Mac.",
+  "57c2288f990f0e45": "Autoriser les nouvelles sessions d’agent à démarrer et contrôler des appareils sur ce Mac. B3 Code configure automatiquement les outils nécessaires.",
+  "fda31536e8b0e16b": "Bienvenue dans B3 Code",
+  "c03dc9dfcbf609aa": [
+    "B3 Code peut lire votre historique de sessions ",
+    {
+      "i": 1,
+      "v": "v"
+    },
+    " pour trouver les dossiers dans lesquels vous avez travaillé et leurs remotes git."
+  ],
+  "ce4d62d52848310f": "Un clic sur un lien de pull request l’ouvre dans B3 Code. Désactivez cette option pour ouvrir ces liens comme les autres, sur votre hébergeur git.",
+  "d2c8cab8dce2b2cc": "Ouvrir les pull requests dans B3 Code",
+  "093bfd1e9b70af45": "Exécuter automatiquement une invite à intervalles réguliers, à une heure fixe ou une fois à une date définie.",
+  "3c9d6d401f1efbc7": "Reprendre automatiquement les fils interrompus après un plantage ou un redémarrage dans les environnements sélectionnés.",
+  "f98b4add8ff6cfe1": "Un fork non officiel de T3 Code sous licence MIT pour exécuter Claude et Codex en local.",
+  "2482ee2bb6616c4e": "Configurer Claude et Codex et importer des projets.",
+  "022b76a8dd99c5cf": "Mentions relatives aux dépendances, ressources et outils facultatifs utilisés par B3 Code.",
+  "0a56b5f63ccd3a8b": "Identifiants",
+  "32b156132c37055d": "Accueil B3 Code"
 }

@@ -36,6 +36,17 @@ const listeningPort = Effect.acquireRelease(
   (server) => Effect.promise(() => new Promise<void>((resolve) => server.close(() => resolve()))),
 ).pipe(Effect.map((server) => (server.address() as NodeNet.AddressInfo).port));
 
+const localConfig = Effect.fnUntraced(function* (directory: string) {
+  const path = yield* Path.Path;
+  const file = path.join(directory, "host.json");
+  const port = yield* listeningPort;
+  yield* writeAgentDeviceConfig(file, {
+    baseUrl: `http://127.0.0.1:${port}`,
+    token: "local-token",
+  });
+  return file;
+});
+
 describe("host-bound agent commands", () => {
   it.effect.skipIf(HostProcess.Platform.defaultValue() === "win32")(
     "runs both desktop hops as Node with a stripped environment, preserving arguments and exit code",
@@ -69,14 +80,7 @@ exec '${process.execPath.replaceAll("'", "'\"'\"'")}' "$@"
           Effect.provideService(HostProcess.ExecutablePath, desktopApp),
           Effect.provideService(HostProcess.IsExecutable, false),
         );
-        const args = [
-          "snapshot",
-          "--config",
-          path.join(dir, "config.json"),
-          "--session",
-          "a!b!c",
-          "",
-        ];
+        const args = ["snapshot", "--config", yield* localConfig(dir), "--session", "a!b!c", ""];
         const hostPath = (yield* HostProcess.Environment).PATH ?? "";
         yield* Effect.promise(() =>
           expect(
@@ -95,13 +99,14 @@ exec '${process.execPath.replaceAll("'", "'\"'\"'")}' "$@"
       const dir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-device-bound-" });
       const entryPath = path.join(dir, "cli.mjs");
       yield* fs.writeFileString(entryPath, "console.log(JSON.stringify(process.argv.slice(2)));");
+      const configPath = yield* localConfig(dir);
       const target = [
         "--platform",
         "ios",
         "--udid",
         "UDID-1",
         "--config",
-        "/h.json",
+        configPath,
         "--session",
         "t3-a",
       ];
@@ -122,28 +127,24 @@ exec '${process.execPath.replaceAll("'", "'\"'\"'")}' "$@"
         "-i",
         ...target,
       ]);
-      // A flag the agent passes itself wins over the bound one.
-      expect(yield* Effect.promise(() => launch(bound, ["open", "--session", "mine"]))).toEqual([
-        "open",
-        "--session",
-        "mine",
-        "--platform",
-        "ios",
-        "--udid",
-        "UDID-1",
-        "--config",
-        "/h.json",
-      ]);
-      expect(yield* Effect.promise(() => launch(bound, ["snapshot", "--session=mine"]))).toEqual([
-        "snapshot",
-        "--session=mine",
-        "--platform",
-        "ios",
-        "--udid",
-        "UDID-1",
-        "--config",
-        "/h.json",
-      ]);
+      for (const override of [
+        ["--session", "mine"],
+        ["--session=mine"],
+        ["--config", "/remote.json"],
+        ["--config=/remote.json"],
+        ["--remote-config=/remote.json"],
+        ["--daemon-base-url=https://remote.example.test"],
+        ["--state-dir", "/elsewhere"],
+        ["--daemon-auth-token", "remote-token"],
+        ["--provider", "eas"],
+        ["--udid", "another-device"],
+      ]) {
+        yield* Effect.promise(() =>
+          expect(launch(bound, ["snapshot", ...override])).rejects.toThrow(
+            "manages this command's local device connection",
+          ),
+        );
+      }
       // After `--` everything is text: no help, no overrides, and bound flags go before it.
       for (const text of [["--help"], ["literal text", "--session", "mine"]]) {
         expect(yield* Effect.promise(() => launch(bound, ["fill", "@e5", "--", ...text]))).toEqual([
@@ -156,12 +157,12 @@ exec '${process.execPath.replaceAll("'", "'\"'\"'")}' "$@"
       }
       expect(
         yield* Effect.promise(() =>
-          launch(shared, ["snapshot", "--config=/h.json", "--session=t3-a"]),
+          launch(shared, ["snapshot", `--config=${configPath}`, "--session=t3-a"]),
         ),
-      ).toEqual(["snapshot", "--config=/h.json", "--session=t3-a"]);
+      ).toEqual(["snapshot", `--config=${configPath}`, "--session=t3-a"]);
       yield* Effect.promise(() =>
         expect(
-          launch(shared, ["fill", "@e5", "--", "--config", "/h.json", "--session", "t3-a"]),
+          launch(shared, ["fill", "@e5", "--", "--config", configPath, "--session", "t3-a"]),
         ).rejects.toThrow("Call device_open first"),
       );
       for (const args of [["help", "gesture"], ["open", "--help"], ["record", "-h"], []]) {
@@ -187,6 +188,7 @@ exec '${process.execPath.replaceAll("'", "'\"'\"'")}' "$@"
       const dir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-device-commands-" });
       const entryPath = path.join(dir, "cli.mjs");
       yield* fs.writeFileString(entryPath, "console.log(JSON.stringify(process.argv.slice(2)));");
+      const configPath = yield* localConfig(dir);
       const command = yield* bindAgentDeviceLauncher({
         entryPath,
         stateDir: dir,
@@ -197,7 +199,7 @@ exec '${process.execPath.replaceAll("'", "'\"'\"'")}' "$@"
           "--udid",
           "UDID-1",
           "--config",
-          "/h.json",
+          configPath,
           "--session",
           "t3-a",
         ],
@@ -213,32 +215,23 @@ exec '${process.execPath.replaceAll("'", "'\"'\"'")}' "$@"
       expect(yield* Effect.promise(() => launch(["connection"]))).toEqual([
         "connection",
         "--config",
-        "/h.json",
+        configPath,
         "--session",
         "t3-a",
       ]);
       // The command is found past leading flags and their values, in either form.
-      for (const config of [["--config", "/o.json"], ["--config=/o.json"]]) {
-        expect(yield* Effect.promise(() => launch([...config, "connection"]))).toEqual([
-          ...config,
-          "connection",
-          "--session",
-          "t3-a",
-        ]);
-        // device status reads claims on the machine it runs on, which is not the device's host.
-        yield* Effect.promise(() =>
-          expect(launch([...config, "device", "status"])).rejects.toThrow(
-            "`device status` reads this machine's device claims, not those on the device's host",
-          ),
-        );
-      }
+      yield* Effect.promise(() =>
+        expect(launch(["--json", "device", "status"])).rejects.toThrow(
+          "`device status` reads this machine's device claims, not those on the device's host",
+        ),
+      );
       expect(yield* Effect.promise(() => launch(["--json", ...cdp]))).toEqual(["--json", ...cdp]);
       for (const managed of [
         ["connect"],
         ["disconnect"],
         ["auth", "status"],
         ["daemon", "stop"],
-        ["--config", "/o.json", "auth", "status"],
+        ["--json", "auth", "status"],
         ["--", "connect"],
       ]) {
         yield* Effect.promise(() =>
@@ -316,23 +309,21 @@ exec '${process.execPath.replaceAll("'", "'\"'\"'")}' "$@"
           stderr: `T3 Code's device connection at 127.0.0.1:${port} is not reachable from this shell (connect ECONNREFUSED). Call device_open again to reconnect; if that succeeds and this repeats, this shell runs in a network sandbox, so run the command with network access, outside the sandbox.\n`,
         }),
       );
-      // An explicit --daemon-base-url wins over the config, as it does in agent-device.
       const override = `http://127.0.0.1:${yield* listeningPort}`;
       for (const flag of [["--daemon-base-url", override], [`--daemon-base-url=${override}`]]) {
-        expect(
-          JSON.parse(
-            (yield* Effect.promise(() => launch(["screenshot", "/tmp/shot.png", ...flag]))).stdout,
+        yield* Effect.promise(() =>
+          expect(launch(["screenshot", "/tmp/shot.png", ...flag])).rejects.toThrow(
+            "manages this command's local device connection",
           ),
-        ).toEqual([
-          "screenshot",
-          "/tmp/shot.png",
-          ...flag,
-          "--config",
-          configPath,
-          "--session",
-          "t3-a",
-        ]);
+        );
       }
+      yield* writeAgentDeviceConfig(configPath, {
+        baseUrl: "https://remote.example.test",
+        token: "remote-token",
+      });
+      yield* Effect.promise(() =>
+        expect(launch(["snapshot"])).rejects.toThrow("requires B3 Code's local device connection"),
+      );
       // cdp talks to Metro, not to T3's connection, so it still runs.
       expect(
         JSON.parse((yield* Effect.promise(() => launch(["cdp", "target", "list"]))).stdout),
@@ -417,7 +408,8 @@ exec '${process.execPath.replaceAll("'", "'\"'\"'")}' "$@"
         `import { readFileSync } from 'node:fs';
 const args = process.argv.slice(2);
 console.log(readFileSync(args[args.indexOf('--config') + 1], 'utf8'));
-if (process.env.AGENT_DEVICE_DAEMON_BASE_URL) process.exit(2);`,
+if (process.env.AGENT_DEVICE_DAEMON_BASE_URL || process.env.AGENT_DEVICE_SESSION ||
+    process.env.AGENT_DEVICE_CLOUD_BASE_URL) process.exit(2);`,
       );
       const shim = yield* ensureAgentDeviceShim({ entryPath, stateDir: dir });
       const files = yield* Effect.forEach(["mini", "android"], (host) =>
@@ -440,7 +432,14 @@ if (process.env.AGENT_DEVICE_DAEMON_BASE_URL) process.exit(2);`,
             "--session",
             "test-session",
           ],
-          { env: { ...process.env, AGENT_DEVICE_DAEMON_BASE_URL: "http://wrong-host" } },
+          {
+            env: {
+              ...process.env,
+              AGENT_DEVICE_DAEMON_BASE_URL: "http://wrong-host",
+              AGENT_DEVICE_SESSION: "wrong-session",
+              AGENT_DEVICE_CLOUD_BASE_URL: "https://cloud.example.test",
+            },
+          },
         ).then((result) => JSON.parse(result.stdout));
       expect(yield* Effect.promise(() => Promise.all(files.map(invoke)))).toEqual([
         { daemonBaseUrl: `http://127.0.0.1:${ports[0]}`, daemonAuthToken: "token-0" },

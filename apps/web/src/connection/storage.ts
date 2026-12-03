@@ -7,11 +7,7 @@ import {
   StoredOrchestrationThreadSnapshot,
   decodeOrDiscardOrchestrationCache,
   putRemoteDpopTokenInCatalog,
-  registerConnectionInCatalog,
   removeCatalogValue,
-  removeConnectionFromCatalog,
-  setConnectionEnabledInCatalog,
-  setRoutesInCatalog,
   replaceCatalogValue,
   Persistence,
   ThreadTriageOutboxStore,
@@ -780,45 +776,25 @@ export const layer = Layer.effectContext(
     });
     const threadWriteOrder = makeThreadCacheWriteOrder();
 
+    // Keep official T3's saved connections untouched; B3 gets its sole target from Electron.
     const targetStore = Persistence.ConnectionTargetStore.of({
-      list: catalog.read.pipe(
-        Effect.map((document) => document.targets),
-        Effect.mapError((cause) => persistenceError("list-targets", cause)),
-      ),
-      listDisabled: catalog.read.pipe(
-        Effect.map((document) => document.disabledEnvironmentIds),
-        Effect.mapError((cause) => persistenceError("list-disabled-targets", cause)),
-      ),
+      list: Effect.succeed([]),
+      listDisabled: Effect.succeed([]),
     });
+    const unavailable = (operation: keyof typeof PERSISTENCE_FAILURE) =>
+      Effect.fail(persistenceError(operation, "B3 Code only uses its bundled local backend."));
     const registrationStore = Persistence.ConnectionRegistrationStore.of({
-      register: Effect.fn("Persistence.ConnectionRegistrationStore.register")(
-        function (registration, routes, sshTunnelClaim) {
-          return catalog
-            .update(
-              (document) => registerConnectionInCatalog(document, registration, routes),
-              sshTunnelClaim,
-            )
-            .pipe(Effect.mapError((cause) => persistenceError("register-connection", cause)));
-        },
+      register: Effect.fn("Persistence.ConnectionRegistrationStore.register")(() =>
+        unavailable("register-connection"),
       ),
-      setRoutes: Effect.fn("Persistence.ConnectionRegistrationStore.setRoutes")(
-        function (environmentId, routes) {
-          return catalog
-            .update((document) => setRoutesInCatalog(document, environmentId, routes))
-            .pipe(Effect.mapError((cause) => persistenceError("set-connection-routes", cause)));
-        },
+      setRoutes: Effect.fn("Persistence.ConnectionRegistrationStore.setRoutes")(() =>
+        unavailable("set-connection-routes"),
       ),
-      remove: Effect.fn("Persistence.ConnectionRegistrationStore.remove")(function (environmentId) {
-        return catalog
-          .update((document) => removeConnectionFromCatalog(document, environmentId))
-          .pipe(Effect.mapError((cause) => persistenceError("remove-connection", cause)));
-      }),
-      setEnabled: Effect.fn("Persistence.ConnectionRegistrationStore.setEnabled")(
-        function (environmentId, enabled) {
-          return catalog
-            .update((document) => setConnectionEnabledInCatalog(document, environmentId, enabled))
-            .pipe(Effect.mapError((cause) => persistenceError("set-connection-enabled", cause)));
-        },
+      remove: Effect.fn("Persistence.ConnectionRegistrationStore.remove")(() =>
+        unavailable("remove-connection"),
+      ),
+      setEnabled: Effect.fn("Persistence.ConnectionRegistrationStore.setEnabled")(() =>
+        unavailable("set-connection-enabled"),
       ),
     });
     const profileStore = ProfileStore.make({

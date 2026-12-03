@@ -455,10 +455,12 @@ export const TRIAGE_PROMPT_FILE_NAME = "triage-playbook.md";
 
 export class ServerPrepareTriageError extends Schema.TaggedError<ServerPrepareTriageError>()(
   "ServerPrepareTriageError",
-  { cause: Schema.optional(Schema.Defect()) },
+  { cause: Schema.optional(Schema.Defect()), disabled: Schema.optionalKey(Schema.Literal(true)) },
 ) {
   override get message(): string {
-    return "Could not write the triage session files.";
+    return this.disabled
+      ? "Use Settings > Diagnostics to inspect B3 Code logs."
+      : "Could not write the triage session files.";
   }
 }
 

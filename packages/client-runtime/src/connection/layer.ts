@@ -15,6 +15,7 @@ import * as PlatformConnectionSource from "../platform/source.ts";
 import * as RelayEnvironmentDiscovery from "../relay/discovery.ts";
 import * as RemoteEnvironmentAuthorization from "../authorization/service.ts";
 import * as RpcSession from "../rpc/session.ts";
+import { ConnectionBlockedError } from "./model.ts";
 
 export const watchDiscoveredCompatibility = Effect.fn("connection.watchDiscoveredCompatibility")(
   function* () {
@@ -72,6 +73,7 @@ export const watchDiscoveredCompatibility = Effect.fn("connection.watchDiscovere
 export type ConnectionLayerOptions = RpcSession.RpcSessionOptions &
   RemoteEnvironmentAuthorization.RemoteEnvironmentAuthorizationOptions & {
     readonly routeOrder?: ConnectionDriver.RouteOrder;
+    readonly platformConnectionsOnly?: boolean;
   };
 
 export function layerWithOptions(options: ConnectionLayerOptions) {
@@ -85,7 +87,20 @@ export function layerWithOptions(options: ConnectionLayerOptions) {
     ),
   );
   const layerRegistry = EnvironmentRegistry.layer.pipe(Layer.provide(layerDriver));
-  const layerOnboarding = ConnectionOnboarding.layer.pipe(Layer.provide(layerRegistry));
+  const unavailable = Effect.fail(
+    new ConnectionBlockedError({
+      reason: "unsupported",
+      detail: "This application only connects to its bundled local backend.",
+    }),
+  );
+  const layerOnboarding = options.platformConnectionsOnly
+    ? Layer.succeed(ConnectionOnboarding.ConnectionOnboarding, {
+        registerPairing: Effect.fn("ConnectionOnboarding.registerPairing")(() => unavailable),
+        registerSsh: Effect.fn("ConnectionOnboarding.registerSsh")(() => unavailable),
+        updateBearer: Effect.fn("ConnectionOnboarding.updateBearer")(() => unavailable),
+        reaches: Effect.fn("ConnectionOnboarding.reaches")(() => Effect.succeed(false)),
+      })
+    : ConnectionOnboarding.layer.pipe(Layer.provide(layerRegistry));
   const layerConnectionServices = Layer.mergeAll(
     layerRegistry,
     RelayEnvironmentDiscovery.layer,

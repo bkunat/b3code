@@ -1096,8 +1096,11 @@ const harness = Effect.fnUntraced(function* (
     about,
     aboutFinder,
   ];
-  const engineOf = (registered: ReadonlyArray<WorkflowDefinition>) =>
-    WorkflowEngine.layer(registered, store).pipe(
+  const engineOf = (
+    registered: ReadonlyArray<WorkflowDefinition>,
+    options?: Parameters<typeof WorkflowEngine.layer>[2],
+  ) =>
+    WorkflowEngine.layer(registered, store, options).pipe(
       Layer.provide(Layer.succeed(WorkflowAgents, agentService(agents))),
       Layer.provide(Layer.succeed(WorkflowForge, forge.service)),
       Layer.provide(database),
@@ -1111,9 +1114,10 @@ const harness = Effect.fnUntraced(function* (
   const boot = <A, E>(
     use: Effect.Effect<A, E, Workflows.Workflows>,
     registered: ReadonlyArray<WorkflowDefinition> = all,
+    options?: Parameters<typeof WorkflowEngine.layer>[2],
   ) =>
     Effect.raceFirst(
-      Effect.scoped(Effect.provide(use, engineOf(registered))),
+      Effect.scoped(Effect.provide(use, engineOf(registered, options))),
       Effect.forever(Effect.andThen(clock.await, TestClock.adjust("1 second"))),
     );
   return { counts, failures, latch, boot, agents, forge, clock, database };
@@ -2887,14 +2891,17 @@ it.effect("does not run an issue trigger again after its skipped run is pruned",
 
 it.effect("a request to a hook starts a run, its retry is the same run, and a bad token none", () =>
   Effect.gen(function* () {
-    const { boot } = yield* harness();
+    const { boot, database } = yield* harness();
+    const readHooks = SqlClient.SqlClient.use((sql) => sql`SELECT * FROM workflow_hooks`).pipe(
+      Effect.provide(database),
+    );
     const request = (body: string, delivery: string) => ({
       method: "POST",
       headers: { "x-delivery": delivery },
       query: "",
       body,
     });
-    const token = yield* boot(
+    const registeredHook = yield* boot(
       Effect.gen(function* () {
         const workflows = yield* Workflows.Workflows;
         const [hook] = yield* workflows.hooks;
@@ -2930,14 +2937,41 @@ it.effect("a request to a hook starts a run, its retry is the same run, and a ba
         // A key the workflow cannot read off the request turns the request down.
         const unreadable = yield* send({}, "not json").pipe(Effect.flip);
         assert.equal(unreadable._tag, "WorkflowInputError");
-        return token;
+        return { token, hookId, runId: first.runId };
       }),
+    );
+    const storedHooks = yield* readHooks;
+    yield* boot(
+      Effect.gen(function* () {
+        const workflows = yield* Workflows.Workflows;
+        assert.deepEqual(yield* workflows.hooks, []);
+        assert.isTrue(
+          Option.isNone(
+            yield* workflows.deliver({
+              hookId: registeredHook.hookId!,
+              token: registeredHook.token!,
+              request: request("another delivery", "d3"),
+            }),
+          ),
+        );
+        assert.equal((yield* workflows.get(registeredHook.runId)).run.status, "completed");
+        assert.deepEqual(yield* readHooks, storedHooks);
+      }),
+      [
+        ...triggered,
+        workflow(
+          "new-hook",
+          { version: 1, payload: WebhookRequest, triggers: [webhook("issue")] },
+          () => Effect.void,
+        ),
+      ],
+      { webhookTriggersEnabled: false },
     );
     // The URL a sender was given still works after a restart.
     yield* boot(
       Effect.gen(function* () {
         const workflows = yield* Workflows.Workflows;
-        assert.isTrue((yield* workflows.hooks)[0]?.path.endsWith(`/${token}`));
+        assert.isTrue((yield* workflows.hooks)[0]?.path.endsWith(`/${registeredHook.token}`));
       }),
     );
   }).pipe(Effect.provide(NodeServices.layer), Effect.scoped),

@@ -23,11 +23,9 @@ import * as ServerConfig from "../config.ts";
 import * as PortScanner from "../preview/PortScanner.ts";
 import { ServerSettingsService } from "../serverSettings.ts";
 import {
-  DEV_REPLAY_INSTANCE_ID,
   deriveProviderInstanceConfigMap,
   layerSettingsWatcher,
   providerHostLayer,
-  seedDevReplayInstance,
 } from "./ProviderInstanceRegistryHydration.ts";
 import * as ProviderHostLive from "./ProviderHostLive.ts";
 import { ProviderInstanceRegistryMutator } from "./ProviderInstanceRegistryMutator.ts";
@@ -106,53 +104,50 @@ describe("deriveProviderInstanceConfigMap", () => {
   });
 });
 
-describe("seedDevReplayInstance", () => {
-  const seed = (devUrl: URL | undefined) =>
-    Effect.gen(function* () {
-      const config = yield* ServerConfig.ServerConfig;
-      yield* seedDevReplayInstance().pipe(
-        Effect.provideService(ServerConfig.ServerConfig, { ...config, devUrl }),
-      );
-      const settings = yield* ServerSettingsService;
-      return (yield* settings.getSettings).providerInstances[DEV_REPLAY_INSTANCE_ID];
-    }).pipe(
-      Effect.provide(
-        Layer.mergeAll(
-          ServerConfig.layerTest(process.cwd(), { prefix: "t3-dev-replay-seed-" }),
-          ServerSettingsService.layerTest({
-            providerInstances: {
-              [DEV_REPLAY_INSTANCE_ID]: {
-                driver: ProviderDriverKind.make("acpRegistry"),
-                displayName: "My replay",
-                enabled: false,
-                config: { source: "local", commandPath: "/old/node" },
-              },
-            },
-          }),
-        ).pipe(Layer.provideMerge(NodeServices.layer)),
-      ),
-    );
-
-  effectIt.effect("leaves settings alone outside dev", () =>
-    seed(undefined).pipe(
-      Effect.map((instance) =>
-        expect(instance?.config).toEqual({ source: "local", commandPath: "/old/node" }),
-      ),
+it("ignores enabled legacy and arbitrary providers even when a project enables them", () => {
+  const legacyIds = ["acpRegistry", "cursor", "devReplay", "unknown"].map((id) =>
+    ProviderInstanceId.make(id),
+  );
+  const settings = settingsWith({
+    providerInstances: Object.fromEntries(
+      legacyIds.map((id) => [
+        id,
+        {
+          driver: ProviderDriverKind.make(id === "devReplay" ? "acpRegistry" : id),
+          enabled: true,
+        },
+      ]),
     ),
+    projectSettingsOverrides: {
+      [projectId]: {
+        providerInstances: Object.fromEntries(legacyIds.map((id) => [id, { enabled: true }])),
+      },
+    },
+  });
+
+  const config = deriveProviderInstanceConfigMap(settings);
+
+  expect(
+    Object.values(config)
+      .map(({ driver }) => driver)
+      .sort(),
+  ).toEqual(["claudeAgent", "codex"]);
+  expect(Object.keys(settings.providerInstances)).toEqual(legacyIds);
+});
+
+it("does not silently reuse a legacy provider instance id for a different driver", () => {
+  const config = deriveProviderInstanceConfigMap(
+    settingsWith({
+      providerInstances: {
+        [ProviderInstanceId.make("codex")]: {
+          driver: ProviderDriverKind.make("acpRegistry"),
+          enabled: true,
+        },
+      },
+    }),
   );
 
-  effectIt.effect("points a dev server at the replay agent and keeps user edits", () =>
-    seed(new URL("http://localhost:5733")).pipe(
-      Effect.map((instance) => {
-        expect(instance?.displayName).toBe("My replay");
-        expect(instance?.enabled).toBe(false);
-        expect(instance?.config).toMatchObject({
-          source: "local",
-          commandArgs: [expect.stringMatching(/scripts[/\\]dev-replay-agent\.ts$/)],
-        });
-      }),
-    ),
-  );
+  expect(config[ProviderInstanceId.make("codex")]).toBeUndefined();
 });
 
 describe("layerSettingsWatcher", () => {

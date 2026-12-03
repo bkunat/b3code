@@ -16,22 +16,34 @@ import {
   type OrchestratorMcpThreadTimelineItem,
 } from "@t3tools/contracts";
 import * as HostProcess from "@t3tools/shared/HostProcess";
+import * as Clock from "effect/Clock";
 import * as Console from "effect/Console";
+import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
-import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Path from "effect/Path";
 import * as References from "effect/References";
 import * as Runtime from "effect/Runtime";
 import * as Schema from "effect/Schema";
+import * as ScopedRef from "effect/ScopedRef";
+import * as Semaphore from "effect/Semaphore";
 import * as Stdio from "effect/Stdio";
 import * as Stream from "effect/Stream";
 import { Argument, Command, Flag, GlobalFlag } from "effect/cli";
+import { FetchHttpClient } from "effect/http";
 
-import * as EnvironmentAuth from "../auth/EnvironmentAuth.ts";
-import * as ServerConfig from "../config.ts";
-import { mcpToolSession, type McpToolSession } from "../mcp/AcpMcpStdioBridge.ts";
+import {
+  B3_CLI_MCP_SESSION_TTL,
+  B3_CLI_ROUTE_PREFIX,
+  acquireB3CliSession,
+  verifyB3Runtime,
+} from "../b3RuntimeIdentity.ts";
+import {
+  AcpMcpBridgeError,
+  mcpToolSession,
+  type McpToolSession,
+} from "../mcp/AcpMcpStdioBridge.ts";
 import { expandHomePath } from "../os-jank.ts";
 import * as ProcessRunner from "../processRunner.ts";
 import { readLiveServerRuntimeState } from "../serverRuntimeState.ts";
@@ -43,6 +55,7 @@ import { projectLocationFlags, resolveCliAuthConfig } from "./config.ts";
  * soon, since `t3_thread_wait` only returns on a terminal run.
  */
 const WAIT_SLICE_MS = 15_000;
+const MCP_RENEW_AFTER_MS = Duration.toMillis(B3_CLI_MCP_SESSION_TTL) - 60_000;
 const WAKE_GRACE_MS = 10_000;
 const WAKE_POLL_MS = 500;
 const TERMINAL_RUN_STATUSES = new Set<OrchestratorMcpThreadRun["status"]>([
@@ -247,8 +260,7 @@ const makeThreadTools = (session: McpToolSession, origin: string) => {
 export type ThreadTools = ReturnType<typeof makeThreadTools>;
 
 /**
- * Signs in as a short-lived MCP client of the running server, the same way an
- * outside agent does, and revokes that session when the command ends.
+ * Uses short-lived MCP sessions bound to the verified B3 launch.
  */
 export const withThreadTools = Effect.fn("cli.thread.withThreadTools")(function* <A, E, R>(
   flags: {
@@ -259,43 +271,52 @@ export const withThreadTools = Effect.fn("cli.thread.withThreadTools")(function*
   run: (tools: ThreadTools) => Effect.Effect<A, E, R>,
 ) {
   const logLevel = yield* GlobalFlag.LogLevel;
-  const config = yield* resolveCliAuthConfig(flags, logLevel, { quietLogs: flags.json });
+  const config = yield* resolveCliAuthConfig(flags, logLevel, {
+    quietLogs: flags.json,
+    prepareDirectories: false,
+  });
+  const runtimeState = yield* readLiveServerRuntimeState(config.serverRuntimeStatePath);
+  if (Option.isNone(runtimeState)) {
+    return yield* new ThreadServerNotRunningError({ baseDir: config.baseDir });
+  }
+  const ownerId = yield* verifyB3Runtime(runtimeState.value);
   const minimumLogLevel = flags.json ? "Error" : config.logLevel;
   return yield* Effect.gen(function* () {
-    const runtimeState = yield* readLiveServerRuntimeState(config.serverRuntimeStatePath);
-    if (Option.isNone(runtimeState)) {
-      return yield* new ThreadServerNotRunningError({ baseDir: config.baseDir });
-    }
     const origin = runtimeState.value.origin;
-    const environmentAuth = yield* EnvironmentAuth.EnvironmentAuth;
-    const issued = yield* Effect.acquireRelease(
-      environmentAuth.issueMcpClientSession({
-        label: flags.clientLabel ?? "t3 thread cli",
-        // The CLI runs as the machine's owner. New threads still start at
-        // the project's default mode, never at this ceiling by default.
-        access: "full-access",
-        peerLink: false,
-        client: { deviceType: "bot" },
-      }),
-      (session) =>
-        environmentAuth.revokeSession(session.sessionId).pipe(Effect.ignore({ log: true })),
+    const fetch = yield* FetchHttpClient.Fetch;
+    const acquire = Effect.gen(function* () {
+      const renewAt = (yield* Clock.currentTimeMillis) + MCP_RENEW_AFTER_MS;
+      const authorization = yield* acquireB3CliSession(origin, ownerId, {
+        kind: "mcp",
+        label: flags.clientLabel ?? "B3 thread CLI",
+      }).pipe(Effect.mapError((cause) => new AcpMcpBridgeError({ message: cause.message, cause })));
+      const session = yield* mcpToolSession({
+        endpoint: new URL(`${B3_CLI_ROUTE_PREFIX}/mcp`, origin).href,
+        authorization,
+        clientName: "t3-thread-cli",
+        fetchImplementation: (url, init) => fetch(url, { ...init, redirect: "error" }),
+      }).pipe(Effect.interruptible);
+      return { renewAt, session };
+    });
+    const active = yield* ScopedRef.fromAcquire(acquire).pipe(
+      Effect.mapError((cause) => new ThreadServerUnreachableError({ origin, cause })),
     );
-    const session = yield* mcpToolSession({
-      endpoint: new URL("/mcp", origin).href,
-      authorization: `Bearer ${issued.token}`,
-      clientName: "t3-thread-cli",
-    }).pipe(Effect.mapError((cause) => new ThreadServerUnreachableError({ origin, cause })));
-    return yield* run(makeThreadTools(session, origin));
-  }).pipe(
-    Effect.scoped,
-    Effect.provideService(References.MinimumLogLevel, minimumLogLevel),
-    Effect.provide(
-      EnvironmentAuth.layerRuntime.pipe(
-        Layer.provide(ServerConfig.layer(config)),
-        Layer.provide(Layer.succeed(References.MinimumLogLevel, minimumLogLevel)),
-      ),
-    ),
-  );
+    const calls = yield* Semaphore.make(1);
+    const call: McpToolSession["call"] = (tool, args) =>
+      calls.withPermit(
+        Effect.gen(function* () {
+          // Rotate between calls because each MCP session uses its original credential.
+          const current = yield* ScopedRef.get(active);
+          if ((yield* Clock.currentTimeMillis) < current.renewAt) {
+            return yield* current.session.call(tool, args);
+          }
+          yield* ScopedRef.set(active, acquire);
+          const { session } = yield* ScopedRef.get(active);
+          return yield* session.call(tool, args);
+        }),
+      );
+    return yield* run(makeThreadTools({ call }, origin));
+  }).pipe(Effect.scoped, Effect.provideService(References.MinimumLogLevel, minimumLogLevel));
 });
 
 const readMessageArgument = Effect.fn("cli.thread.readMessage")(function* (argument: string) {

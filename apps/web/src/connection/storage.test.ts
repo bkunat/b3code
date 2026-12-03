@@ -1,4 +1,8 @@
 import {
+  BearerConnectionCredential,
+  BearerConnectionProfile,
+  BearerConnectionRegistration,
+  BearerConnectionTarget,
   ConnectionTransientError,
   PrimaryConnectionTarget,
 } from "@t3tools/client-runtime/connection";
@@ -283,5 +287,46 @@ describe("browser GitHub routing permissions", () => {
       );
       expect(yield* second.get(entry)).toBe("off");
     }),
+  );
+});
+
+describe("B3 saved connections", () => {
+  it.effect(
+    "ignores official T3 connections without reading, changing, or reactivating them",
+    () => {
+      const getConnectionCatalog = vi.fn(async () => JSON.stringify({ legacy: "remote pairing" }));
+      const setConnectionCatalog = vi.fn(async () => {});
+      vi.stubGlobal("window", { desktopBridge: { getConnectionCatalog, setConnectionCatalog } });
+      return Effect.gen(function* () {
+        const targets = yield* Persistence.ConnectionTargetStore;
+        const registrations = yield* Persistence.ConnectionRegistrationStore;
+        expect(yield* targets.list).toEqual([]);
+        expect(yield* targets.listDisabled).toEqual([]);
+        const environmentId = EnvironmentId.make("legacy-remote");
+        const registration = new BearerConnectionRegistration({
+          target: new BearerConnectionTarget({
+            environmentId,
+            label: "Legacy",
+            connectionId: "legacy",
+          }),
+          profile: new BearerConnectionProfile({
+            environmentId,
+            label: "Legacy",
+            connectionId: "legacy",
+            httpBaseUrl: "https://remote.example.test",
+            wsBaseUrl: "wss://remote.example.test",
+          }),
+          credential: new BearerConnectionCredential({ token: "fixture-token" }),
+        });
+        expect(
+          (yield* Effect.flip(registrations.register(registration, [registration.target]))).message,
+        ).toContain("bundled local backend");
+        expect(
+          (yield* Effect.flip(registrations.setEnabled(environmentId, true))).message,
+        ).toContain("bundled local backend");
+        expect(getConnectionCatalog).not.toHaveBeenCalled();
+        expect(setConnectionCatalog).not.toHaveBeenCalled();
+      }).pipe(Effect.provide(ConnectionStorage.layer));
+    },
   );
 });

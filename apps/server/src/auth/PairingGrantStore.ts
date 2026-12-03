@@ -303,6 +303,7 @@ export class PairingGrantStore extends Context.Service<
         /** All scopes must be granted; requestedScopes only requires an overlap for OAuth. */
         readonly requiredScopes?: ReadonlyArray<AuthEnvironmentScope>;
         readonly allowedSubject?: string;
+        readonly requiredSubject?: string;
       },
     ) => Effect.Effect<BootstrapGrant, BootstrapCredentialError>;
   }
@@ -571,6 +572,21 @@ const make = Effect.gen(function* () {
             ];
           }
 
+          if (
+            input?.requiredSubject !== undefined &&
+            grant.subject !== input.requiredSubject &&
+            grant.method !== "desktop-bootstrap"
+          ) {
+            return [
+              {
+                _tag: "error",
+                reason: "not-found",
+                error: new UnknownBootstrapCredentialError({}),
+              },
+              current,
+            ];
+          }
+
           if (grant.proofKeyThumbprint && grant.proofKeyThumbprint !== input?.proofKeyThumbprint) {
             return [
               {
@@ -643,7 +659,7 @@ const make = Effect.gen(function* () {
         ? compactCredential.toUpperCase()
         : (parseMcpApprovalCode(credential)?.code ?? credential);
 
-      // Check scopes in the UPDATE so rejected requests cannot spend one-time links.
+      // Check scope and subject in the UPDATE so rejected requests leave one-time grants intact.
       const consumed = yield* pairingLinks
         .consumeAvailable({
           credential: pairingCredential,
@@ -653,6 +669,7 @@ const make = Effect.gen(function* () {
             : {}),
           ...(input?.requiredScopes !== undefined ? { requiredScopes: input.requiredScopes } : {}),
           ...(input?.allowedSubject ? { allowedSubject: input.allowedSubject } : {}),
+          ...(input?.requiredSubject ? { requiredSubject: input.requiredSubject } : {}),
           consumedAt: now,
           now,
         })
@@ -677,7 +694,10 @@ const make = Effect.gen(function* () {
       const matching = yield* pairingLinks
         .getByCredential({ credential: pairingCredential })
         .pipe(Effect.mapError((cause) => new BootstrapCredentialLookupError({ cause })));
-      if (Option.isNone(matching)) {
+      if (
+        Option.isNone(matching) ||
+        (input?.requiredSubject !== undefined && matching.value.subject !== input.requiredSubject)
+      ) {
         return yield* new UnknownBootstrapCredentialError({});
       }
 

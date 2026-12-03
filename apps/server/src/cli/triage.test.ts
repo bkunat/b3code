@@ -20,14 +20,31 @@ import { Command } from "effect/cli";
 import * as TestConsole from "effect/testing/TestConsole";
 import { expect, vi } from "vite-plus/test";
 
-import { cli } from "../binCli.ts";
 import { buildTriageLaunchPrompt } from "../triage/triagePrompt.ts";
-import { matchAgentAnswer, pickAgent } from "./triage.ts";
+import { matchAgentAnswer, pickAgent, triageCommand } from "./triage.ts";
 
-const cliPath = NodeURL.fileURLToPath(new URL("../bin.ts", import.meta.url));
+const retainedTriageCli = Command.make("t3").pipe(Command.withSubcommands([triageCommand]));
+const serverDirectory = NodeURL.fileURLToPath(new URL("../..", import.meta.url));
+const runRetainedTriage = `
+  import * as NodeRuntime from "@effect/platform-node/NodeRuntime";
+  import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
+  import * as NodeServices from "@effect/platform-node/NodeServices";
+  import * as NetService from "@t3tools/shared/Net";
+  import * as Effect from "effect/Effect";
+  import * as Layer from "effect/Layer";
+  import { Command } from "effect/cli";
+  import { triageCommand } from ${JSON.stringify(new URL("./triage.ts", import.meta.url).href)};
+  const cli = Command.make("t3").pipe(Command.withSubcommands([triageCommand]));
+  Command.runWith(cli, { version: "0.0.0" })(process.argv.slice(1)).pipe(
+    Effect.scoped,
+    Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer, NetService.layer)),
+    NodeRuntime.runMain,
+  );
+`;
 
 async function fixture(commands: ReadonlyArray<string>) {
-  const root = await NodeFSP.mkdtemp(NodePath.join(NodeOS.tmpdir(), "t3-triage-"));
+  const tempDirectory = await NodeFSP.realpath(NodeOS.tmpdir());
+  const root = await NodeFSP.mkdtemp(NodePath.join(tempDirectory, "t3-triage-"));
   const bin = NodePath.join(root, "bin");
   const record = NodePath.join(root, "launch.json");
   await NodeFSP.mkdir(bin);
@@ -55,8 +72,18 @@ async function fixture(commands: ReadonlyArray<string>) {
       new Promise<{ code: number | null; stdout: string; stderr: string }>((resolve, reject) => {
         const child = NodeChildProcess.spawn(
           process.execPath,
-          [cliPath, "triage", "--base-dir", NodePath.join(root, "home with spaces"), ...args],
+          [
+            "--input-type=module",
+            "--eval",
+            runRetainedTriage,
+            "--",
+            "triage",
+            "--base-dir",
+            NodePath.join(root, "home with spaces"),
+            ...args,
+          ],
           {
+            cwd: serverDirectory,
             env: {
               ...process.env,
               PATH: bin,
@@ -224,7 +251,7 @@ it.live("a failed agent launch points at the prompt it could not run", () =>
       }),
     );
 
-    yield* Command.runWith(cli, { version: "0.0.0" })([
+    yield* Command.runWith(retainedTriageCli, { version: "0.0.0" })([
       "triage",
       "--agent",
       "codex",
@@ -280,7 +307,7 @@ it.live.skipIf(HostProcess.Platform.defaultValue() === "win32")(
         }),
       );
 
-      yield* Command.runWith(cli, { version: "0.0.0" })([
+      yield* Command.runWith(retainedTriageCli, { version: "0.0.0" })([
         "triage",
         "--agent",
         "codex",

@@ -18,9 +18,10 @@ import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Schema from "effect/Schema";
 import * as TestConsole from "effect/testing/TestConsole";
-import { Command } from "effect/cli";
+import { CliError, Command } from "effect/cli";
 import { describe, expect } from "vite-plus/test";
 
+import { appCommand } from "./app.ts";
 import { makeCli } from "../binCli.ts";
 import { PersistedServerRuntimeState } from "../serverRuntimeState.ts";
 
@@ -53,7 +54,10 @@ const setProcessEnv = (name: string, value: string) => {
 };
 
 const runCli = (args: ReadonlyArray<string>, env: Record<string, string> = {}) =>
-  Command.runWith(makeCli(), { version: "0.0.0" })(args).pipe(
+  (args[0] === "app"
+    ? Command.runWith(appCommand, { version: "0.0.0" })(args.slice(1))
+    : Command.runWith(makeCli(), { version: "0.0.0" })(args)
+  ).pipe(
     Effect.provide(
       Layer.mergeAll(
         NodeServices.layer,
@@ -190,6 +194,30 @@ describe("t3 server command safety", () => {
     }).pipe(Effect.provide(Layer.fresh(TestConsole.layer))),
   );
 
+  it.effect("leaves obsolete sharing flags out of both startup help pages", () =>
+    Effect.gen(function* () {
+      yield* runCli(["--help"]);
+      yield* runCli(["serve", "--help"]);
+      const help = (yield* TestConsole.logLines).join("\n");
+      for (const flag of ["--lan", "--tailscale-serve", "--tailscale-serve-port"]) {
+        expect(help).not.toContain(flag);
+      }
+    }).pipe(Effect.provide(Layer.fresh(TestConsole.layer))),
+  );
+
+  it.effect.each([
+    { args: ["--lan"] },
+    { args: ["serve", "--lan"] },
+    { args: ["serve", "--tailscale-serve"] },
+    { args: ["serve", "--tailscale-serve-port=443"] },
+  ])("rejects discontinued sharing options $args", ({ args }) =>
+    Effect.gen(function* () {
+      const error = yield* runCli(args).pipe(Effect.flip);
+      assert(CliError.isCliError(error) && error._tag === "ShowHelp");
+      expect(error.errors.some((issue) => issue._tag === "UnrecognizedOption")).toBe(true);
+    }),
+  );
+
   it.effect("refuses manual startup over a live server before creating directories", () =>
     withTempDirectory("t3-cli-running-", (root) =>
       Effect.gen(function* () {
@@ -226,7 +254,7 @@ describe("t3 server command safety", () => {
             ),
             Effect.flip,
           );
-          expect(String(error)).toContain("A T3 Code server is already running");
+          expect(String(error)).toContain("A server is already running");
           expect(yield* Effect.promise(() => NodeFSP.readFile(statePath, "utf8"))).toBe(record);
           expect(yield* pathExists(newDirectory)).toBe(false);
           expect(yield* Effect.promise(() => NodeFSP.readdir(stateDir))).toEqual([

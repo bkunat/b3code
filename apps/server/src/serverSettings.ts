@@ -883,6 +883,21 @@ function foldLegacyProjectSettings(
   };
 }
 
+const b3DisabledSettings = {
+  continueThreadsAfterServerUpdate: false,
+  enablePreviewTunnel: false,
+  linkedEnvironmentsEnabled: false,
+  guestSharingEnabled: false,
+  agentFeedback: { mode: "off" },
+  enableAgentBrowserAccess: false,
+  projectAgentBrowserAccessOverrides: {},
+  deviceHosts: [],
+  easDeviceHosts: [],
+  simlockDeviceHosts: [],
+  simlockDeviceHostsEnabled: false,
+  observability: DEFAULT_SERVER_SETTINGS.observability,
+} satisfies Partial<ServerSettings>;
+
 const make = Effect.gen(function* () {
   const { settingsPath } = yield* ServerConfig.ServerConfig;
   const fs = yield* FileSystem.FileSystem;
@@ -893,13 +908,16 @@ const make = Effect.gen(function* () {
     settings: managed,
     providers: managedProviders,
     summary: managedPolicy,
+    effectiveDocument,
   } = yield* ManagedPolicy.ManagedPolicy;
   // Locks are laid over every settings value that leaves this service, never persisted.
-  const toEffective = (settings: ServerSettings) =>
-    resolveTextGenerationProvider(
+  const toEffective = (settings: ServerSettings) => {
+    const resolved = resolveTextGenerationProvider(
       managedProviders.applyLimits(managed.applyLocks(settings)),
       managedProviders.isDriverAllowed,
     );
+    return effectiveDocument === undefined ? resolved : { ...resolved, ...b3DisabledSettings };
+  };
   const writeSemaphore = yield* Semaphore.make(1);
   const cacheKey = "settings" as const;
   const changesPubSub = yield* PubSub.unbounded<ServerSettings>();
@@ -943,12 +961,24 @@ const make = Effect.gen(function* () {
   const writeSettingsAtomically = Effect.fnUntraced(
     function* (settings: ServerSettings) {
       const stripped = stripDefaultServerSettings(settings, managed.defaults) ?? {};
-      const sparseSettingsJson = yield* encodeServerSettingsJson(
+      const stored =
+        managed.keepStored !== undefined || effectiveDocument !== undefined
+          ? yield* readStoredSettings
+          : undefined;
+      const excluded =
+        Predicate.isObject(stored) && effectiveDocument !== undefined
+          ? Object.fromEntries(
+              (Object.keys(b3DisabledSettings) as Array<keyof typeof b3DisabledSettings>)
+                .filter((key) => Object.hasOwn(stored, key))
+                .map((key) => [key, stored[key]]),
+            )
+          : {};
+      const writable =
         managed.keepStored === undefined
           ? stripped
-          : managed.keepStored(stripped, settings, yield* readStoredSettings, (key) =>
-              ATOMIC_SETTINGS_KEYS.has(key),
-            ),
+          : managed.keepStored(stripped, settings, stored, (key) => ATOMIC_SETTINGS_KEYS.has(key));
+      const sparseSettingsJson = yield* encodeServerSettingsJson(
+        Object.assign({}, writable, excluded),
       );
 
       return yield* writeFileStringAtomically({
@@ -1451,6 +1481,18 @@ const make = Effect.gen(function* () {
   ): Effect.Effect<ServerSettings, ServerSettingsError> =>
     writeSemaphore.withPermits(1)(
       Effect.gen(function* () {
+        const disabledSetting =
+          effectiveDocument === undefined
+            ? undefined
+            : Object.keys(b3DisabledSettings).find((key) => Object.hasOwn(patch, key));
+        if (disabledSetting !== undefined) {
+          return yield* new ServerSettingsError({
+            settingsPath,
+            operation: "write-managed-setting",
+            managedSetting: disabledSetting,
+            managedBy: "B3 Code",
+          });
+        }
         const { settings: current, parseFailure } = yield* reloadSettings;
         if (Option.isSome(parseFailure)) {
           return yield* new ServerSettingsError({

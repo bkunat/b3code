@@ -97,7 +97,7 @@ export function ThreadAutomationsPanel(props: {
   const [busyTaskId, setBusyTaskId] = useState<string | null>(null);
 
   const boundTasks = (tasksQuery.data?.tasks ?? []).filter(
-    (task) => task.threadId === props.threadId,
+    (task) => task.schedule.type !== "webhook" && task.threadId === props.threadId,
   );
 
   if (tasksQuery.error === null && boundTasks.length === 0) return null;
@@ -238,30 +238,25 @@ export function ThreadAutomationsPanel(props: {
                 </>
               }
             />
-            {/* Webhook tasks need a request from their URL. */}
-            {task.schedule.type === "webhook" ? null : (
-              <SharedTooltipTrigger
-                render={
-                  <ThreadDetailsControl
-                    size="icon-xs"
-                    variant="ghost"
-                    part="icon"
-                    aria-label={gt`Run ${{ title: task.title }} now`}
-                    disabled={
-                      !canOperate || busyTaskId !== null || task.lastRunStatus === "running"
-                    }
-                    onClick={() => void runNow(task)}
-                  >
-                    <PlayIcon className="size-3.5" />
-                  </ThreadDetailsControl>
-                }
-                label={
-                  <>
-                    <T>Run now</T>
-                  </>
-                }
-              />
-            )}
+            <SharedTooltipTrigger
+              render={
+                <ThreadDetailsControl
+                  size="icon-xs"
+                  variant="ghost"
+                  part="icon"
+                  aria-label={gt`Run ${{ title: task.title }} now`}
+                  disabled={!canOperate || busyTaskId !== null || task.lastRunStatus === "running"}
+                  onClick={() => void runNow(task)}
+                >
+                  <PlayIcon className="size-3.5" />
+                </ThreadDetailsControl>
+              }
+              label={
+                <>
+                  <T>Run now</T>
+                </>
+              }
+            />
             <Switch
               checked={task.enabled}
               disabled={!canOperate || busyTaskId !== null}

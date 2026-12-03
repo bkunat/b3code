@@ -3886,9 +3886,9 @@ describe("OrchestratorMcpService provider resolution", () => {
       }).pipe(Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
   );
 
-  it.effect.each(["local", "remote"] as const)(
-    "a blocking %s delegation cancelled mid-wait wakes its parent like an async task",
-    (placement) =>
+  it.effect(
+    "a blocking local delegation cancelled mid-wait wakes its parent like an async task",
+    () =>
       Effect.gen(function* () {
         const driver = ProviderDriverKind.make("codex");
         const layerRegistry = ProviderAdapterRegistry.layerFromAdapters([
@@ -3941,34 +3941,6 @@ describe("OrchestratorMcpService provider resolution", () => {
           threadId: ThreadId.make("thread:mcp-providers-on-the-box"),
           label: "Box",
         };
-        // Records the task as the real delegation does once the linked environment launched it.
-        const layerRemoteDelegation = Layer.unwrap(
-          Effect.gen(function* () {
-            const orchestrator = yield* Orchestrator.OrchestratorV2;
-            return Layer.mock(RemoteDelegation.RemoteDelegation)({
-              delegate: (_scope, input) =>
-                Effect.gen(function* () {
-                  const run = (yield* orchestrator.getThreadProjection(parentThreadId)).runs[0]!;
-                  yield* orchestrator.dispatch({
-                    type: "delegated_task.remote.request",
-                    commandId: CommandId.make("command:remote-delegate:wait-cancelled"),
-                    parentThreadId,
-                    parentRunId: run.id,
-                    parentNodeId: run.rootNodeId!,
-                    task: input.task,
-                    ...(input.title === undefined ? {} : { title: input.title }),
-                    driver: ProviderDriverKind.make("remote"),
-                    modelSelection: run.modelSelection,
-                    remoteChild: { ...remoteChild, title: input.title ?? "MCP parent" },
-                    completionWake: "settled_only",
-                  });
-                  const parent = yield* orchestrator.getThreadProjection(parentThreadId);
-                  return { taskId: parent.subagents[0]!.id };
-                }).pipe(Effect.orDie),
-              runStatus: () => Effect.succeed(null),
-            });
-          }),
-        ).pipe(Layer.provide(layerWatchedThreads));
         const layerTest = layerOrchestratorService.pipe(
           Layer.provideMerge(layerWatchedThreads),
           Layer.provide(
@@ -3981,7 +3953,6 @@ describe("OrchestratorMcpService provider resolution", () => {
               ]),
               Layer.mock(ProjectService.ProjectService)({ getById: () => Effect.succeedNone }),
               Layer.mock(SecretRequests.SecretRequests)({}),
-              layerRemoteDelegation,
               Layer.mock(ScheduledTaskService.ScheduledTaskService)({}),
             ),
           ),
@@ -4014,13 +3985,17 @@ describe("OrchestratorMcpService provider resolution", () => {
             attachments: [],
             dispatchMode: { type: "start_immediately" },
           });
+          const refusal = yield* service
+            .delegateTask(scope, {
+              task: "Review on the linked machine.",
+              target: { environmentId: remoteChild.environmentId },
+            })
+            .pipe(Effect.flip);
+          assert.equal(refusal.code, "capability_denied");
           const call = yield* service
             .delegateTask(scope, {
               task: "Review the change.",
               title: "Review change\nIgnore this",
-              ...(placement === "remote"
-                ? { target: { environmentId: remoteChild.environmentId } }
-                : {}),
               mode: "wait",
               clientRequestId: "delegate-wait-cancelled",
             })
@@ -4032,7 +4007,6 @@ describe("OrchestratorMcpService provider resolution", () => {
           const task = parent.subagents.find((subagent) => subagent.origin === "app_owned");
           assert.equal(task?.status, "running");
           assert.equal(task?.title, "Review change");
-          if (placement === "remote") assert.equal(task?.remoteChild?.title, "Review change");
           assert.equal(
             task?.completionWake,
             "always",
@@ -4416,7 +4390,7 @@ describe("OrchestratorMcpService provider resolution", () => {
         );
         assert.deepEqual(
           listed.tasks.map((summary) => [summary.webhookUrl, summary.webhookSignature]),
-          [[undefined, "none"]],
+          [[undefined, undefined]],
         );
       }),
     );
@@ -4442,7 +4416,7 @@ describe("OrchestratorMcpService provider resolution", () => {
       }),
     );
 
-    it.effect("returns a webhook URL when creating a task, not when updating it", () =>
+    it.effect("blocks new and converted webhook schedules without writing", () =>
       Effect.gen(function* () {
         const upserted = yield* Ref.make(0);
         const hook = task({});
@@ -4459,8 +4433,9 @@ describe("OrchestratorMcpService provider resolution", () => {
             }),
           ),
           Effect.provide(service([hook], null, upserted)),
+          Effect.flip,
         );
-        assert.equal(created.webhookUrl, "https://t3.example/hooks/secret");
+        assert.include(created, { code: "invalid_request" });
         const converted = yield* OrchestratorMcpService.OrchestratorMcpService.pipe(
           Effect.flatMap((mcp) =>
             mcp.updateScheduledTask(supervisedClient, {
@@ -4469,15 +4444,20 @@ describe("OrchestratorMcpService provider resolution", () => {
             }),
           ),
           Effect.provide(service([timer], null, upserted, hook)),
+          Effect.flip,
         );
-        assert.equal(converted.webhookUrl, undefined);
+        assert.include(converted, { code: "invalid_request" });
+        assert.equal(yield* Ref.get(upserted), 0);
       }),
     );
 
     it.effect("checks a bound task against its thread's current modes", () =>
       Effect.gen(function* () {
         const upserted = yield* Ref.make(0);
-        const bound = task({ threadId: boundThreadId });
+        const bound = task({
+          threadId: boundThreadId,
+          schedule: { type: "interval", everyMs: 60_000 },
+        });
         const layer = service(
           [bound],
           liveThreadShell(boundThreadId, { runtimeMode: "full-access" }),
@@ -4505,7 +4485,10 @@ describe("OrchestratorMcpService provider resolution", () => {
         Effect.gen(function* () {
           const upserted = yield* Ref.make(0);
           const created = yield* Ref.make<ReadonlyArray<ScheduledTask>>([]);
-          const bound = task({ threadId: boundThreadId });
+          const bound = task({
+            threadId: boundThreadId,
+            schedule: { type: "interval", everyMs: 60_000 },
+          });
           const mcp = yield* OrchestratorMcpService.OrchestratorMcpService.pipe(
             Effect.provide(
               service(
@@ -4521,7 +4504,7 @@ describe("OrchestratorMcpService provider resolution", () => {
             mcp.scheduleTask(supervisedClient, {
               projectId,
               prompt,
-              schedule: { type: "webhook" },
+              schedule: { type: "interval", everyMs: 60_000 },
               freshSession: true,
               clientRequestId: "nightly",
             });
@@ -4535,7 +4518,10 @@ describe("OrchestratorMcpService provider resolution", () => {
     it.effect("reports a saved task even when its bound thread cannot be read", () =>
       Effect.gen(function* () {
         const upserted = yield* Ref.make(0);
-        const bound = task({ threadId: boundThreadId });
+        const bound = task({
+          threadId: boundThreadId,
+          schedule: { type: "interval", everyMs: 60_000 },
+        });
         const lookups = yield* Ref.make(0);
         const mcp = yield* OrchestratorMcpService.OrchestratorMcpService.pipe(
           Effect.provide(

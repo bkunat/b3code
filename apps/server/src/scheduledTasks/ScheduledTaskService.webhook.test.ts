@@ -1200,6 +1200,37 @@ it.effect("recovers a persisted coalescing window after restarting the service",
         );
         yield* service.triggerWebhook(requestFor(task));
         yield* TestClock.adjust("4 seconds");
+        const pending = yield* sql`SELECT * FROM scheduled_task_webhook_pending`;
+        const deliveries = yield* sql`SELECT * FROM scheduled_task_webhook_deliveries`;
+        yield* sql`
+          UPDATE scheduled_tasks SET last_run_status = 'running',
+            last_run_webhook_delivery_id = (SELECT delivery_id FROM scheduled_task_webhook_pending)
+          WHERE task_id = ${task.id}
+        `;
+        const stored = yield* sql`SELECT * FROM scheduled_tasks`;
+        const blockedWorkers = new Map<string, Effect.Effect<void>>();
+        yield* withService(
+          ({ launches }) =>
+            Effect.gen(function* () {
+              assert.deepEqual([...blockedWorkers.keys()], ["scheduled-tasks"]);
+              assert.equal(yield* Queue.size(launches), 0);
+              assert.deepEqual(yield* sql`SELECT * FROM scheduled_tasks`, stored);
+              assert.deepEqual(yield* sql`SELECT * FROM scheduled_task_webhook_pending`, pending);
+              assert.deepEqual(
+                yield* sql`SELECT * FROM scheduled_task_webhook_deliveries`,
+                deliveries,
+              );
+            }),
+          {
+            sql,
+            workers: blockedWorkers,
+            policy: {
+              schemaVersion: 1,
+              organization: "Example Corp",
+              limits: { webhookTasks: false },
+            },
+          },
+        );
         const restartedWorkers = new Map<string, Effect.Effect<void>>();
         yield* withService(
           ({ launches }) =>

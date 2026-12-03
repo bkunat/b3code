@@ -473,7 +473,12 @@ it.effect.each([
               Deferred.await(ended).pipe(
                 Effect.as({
                   threadId: input.threadId,
-                  run: { ...run, id: input.runId, userMessageId: "" },
+                  run: {
+                    ...run,
+                    id: input.runId,
+                    status: input.runId === "run:1" ? "completed" : run.status,
+                    userMessageId: "",
+                  },
                   timedOut: false,
                 } as never),
               ),
@@ -524,11 +529,13 @@ it.effect.each([
   }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
 );
 
-it.effect("a one-time task is removed once its turn completes", () =>
+it.effect.each(["completed", "deleted"] as const)("a %s task after a wait timeout", (outcome) =>
   Effect.gen(function* () {
     yield* TestClock.setTime(Date.parse("2026-11-01T07:00:00.000Z"));
     const projectId = ProjectId.make("project:test");
+    const expired = yield* Deferred.make<void>();
     const ended = yield* Deferred.make<void>();
+    const waits = yield* Ref.make(0);
     const sent = yield* Ref.make("");
     const run = { id: "run:1", status: "completed", rootNodeId: "node:root" };
     const layer = ScheduledTaskService.layer.pipe(
@@ -545,9 +552,19 @@ it.effect("a one-time task is removed once its turn completes", () =>
                 (userMessageId) => ({ runs: [{ ...run, userMessageId }] }) as never,
               ),
             waitForThread: (input) =>
-              Deferred.await(ended).pipe(
-                Effect.as({ threadId: input.threadId, run, timedOut: false } as never),
-              ),
+              Effect.gen(function* () {
+                const attempt = yield* Ref.updateAndGet(waits, (count) => count + 1);
+                if (attempt === 1) {
+                  yield* Deferred.await(expired);
+                  return {
+                    threadId: input.threadId,
+                    run: { ...run, status: "running" },
+                    timedOut: true,
+                  } as never;
+                }
+                yield* Deferred.await(ended);
+                return { threadId: input.threadId, run, timedOut: false } as never;
+              }),
           }),
           Layer.mock(SecretRequests.SecretRequests)({}),
           Layer.mock(ManagedProjectFolders.ManagedProjectFolders)({
@@ -576,7 +593,7 @@ it.effect("a one-time task is removed once its turn completes", () =>
       });
       const dispatched = service.subscribeList().pipe(
         Stream.map(({ tasks }) => tasks.find((candidate) => candidate.id === task.id)),
-        Stream.filter((current) => current?.lastRunStatus === "succeeded"),
+        Stream.filter((current) => current?.lastRunStatus === "running" && current.runCount === 1),
         Stream.runHead,
       );
       const removed = service.subscribeList().pipe(
@@ -588,7 +605,11 @@ it.effect("a one-time task is removed once its turn completes", () =>
       yield* TestClock.adjust("2 minutes");
       // The dispatch alone keeps it: the turn can still fail.
       assert.isNull(Option.getOrThrow(yield* Fiber.join(recorded))?.nextRunAt);
-      yield* Deferred.succeed(ended, undefined);
+      if (outcome === "deleted") yield* service.delete({ id: task.id });
+      yield* Deferred.succeed(expired, undefined);
+      yield* TestClock.adjust("0 millis");
+      assert.equal(yield* Ref.get(waits), outcome === "completed" ? 2 : 1);
+      if (outcome === "completed") yield* Deferred.succeed(ended, undefined);
       yield* Fiber.join(gone);
       assert.lengthOf((yield* service.list()).tasks, 0);
     }).pipe(Effect.provide(layer));
@@ -655,6 +676,7 @@ it.effect("a paused one-time task run by hand before its time is kept", () =>
       const [kept] = (yield* service.list()).tasks;
       assert.equal(kept?.id, task.id);
       assert.equal(kept?.runCount, 1);
+      assert.equal(kept?.lastRunStatus, "succeeded");
       const resumed = yield* service.setEnabled({ id: task.id, enabled: true });
       assert.equal(resumed.task.nextRunAt, "2026-11-01T08:00:00.000Z");
     }).pipe(Effect.provide(layer));
@@ -1339,8 +1361,9 @@ it.effect(
 it.effect.each([
   { status: "completed", expected: "removed" },
   { status: "cancelled", expected: "failed" },
+  { status: "completed", expected: "superseded" },
 ] as const)(
-  "a one-time run dispatched before a restart records its $status turn after it",
+  "a one-time run with a $status turn becomes $expected after the server restarts",
   ({ status, expected }) =>
     Effect.gen(function* () {
       yield* TestClock.setTime(Date.parse("2026-11-01T07:00:00.000Z"));
@@ -1400,7 +1423,7 @@ it.effect.each([
       const id = ScheduledTaskId.make("task:once");
       yield* Effect.gen(function* () {
         const service = yield* ScheduledTaskService.ScheduledTaskService;
-        yield* service.upsert({
+        const { task: created } = yield* service.upsert({
           id,
           title: "Release notes",
           prompt: "Draft the release notes",
@@ -1413,19 +1436,61 @@ it.effect.each([
           runtimeMode: "full-access",
           interactionMode: "default",
         });
+        assert.equal(created.lastRunStatus, "never");
+        assert.isNull(created.lastRunError);
+        assert.equal(created.runCount, 0);
         yield* TestClock.adjust("2 minutes");
         yield* Deferred.await(watched);
         const [task] = (yield* service.list()).tasks;
-        assert.equal(task?.lastRunStatus, "succeeded");
+        assert.equal(task?.lastRunStatus, "running");
+        assert.isNull(task?.lastRunError);
+        const sql = yield* SqlClient.SqlClient;
+        assert.deepEqual(
+          yield* sql`SELECT last_run_status, last_run_error, next_run_at, run_count FROM scheduled_tasks WHERE task_id = ${id}`,
+          [
+            {
+              last_run_status: "never",
+              last_run_error: "Run outcome pending.",
+              next_run_at: null,
+              run_count: 1,
+            },
+          ],
+        );
       }).pipe(Effect.provide(makeLayer()));
 
+      if (expected === "superseded") {
+        // T3 0.1.13 only writes the original scheduled_tasks columns.
+        const sql = yield* SqlClient.SqlClient;
+        yield* sql`UPDATE scheduled_tasks SET last_run_at = '2026-11-01T07:02:30.000Z',
+          last_run_status = 'succeeded', last_run_error = NULL, run_count = 2 WHERE task_id = ${id}`;
+      } else if (expected === "failed") {
+        const sql = yield* SqlClient.SqlClient;
+        yield* sql`UPDATE scheduled_tasks SET last_run_status = 'succeeded', last_run_error = NULL WHERE task_id = ${id}`;
+        yield* Effect.gen(function* () {
+          const service = yield* ScheduledTaskService.ScheduledTaskService;
+          assert.equal((yield* service.list()).tasks[0]?.lastRunStatus, "running");
+          assert.deepEqual(
+            yield* sql`SELECT last_run_status, last_run_error FROM scheduled_tasks WHERE task_id = ${id}`,
+            [{ last_run_status: "never", last_run_error: "Run outcome pending." }],
+          );
+        }).pipe(Effect.provide(makeLayer()));
+      }
       yield* Ref.set(turn, status);
       yield* Effect.gen(function* () {
         const service = yield* ScheduledTaskService.ScheduledTaskService;
         yield* TestClock.adjust("1 minute");
         const tasks = (yield* service.list()).tasks;
         if (expected === "removed") assert.lengthOf(tasks, 0);
-        else {
+        else if (expected === "superseded") {
+          assert.equal(tasks[0]?.lastRunAt, "2026-11-01T07:02:30.000Z");
+          assert.equal(tasks[0]?.lastRunStatus, "succeeded");
+          assert.equal(tasks[0]?.runCount, 2);
+          const sql = yield* SqlClient.SqlClient;
+          assert.lengthOf(
+            yield* sql`SELECT 1 FROM scheduled_tasks WHERE pending_outcome_message_id IS NOT NULL`,
+            0,
+          );
+        } else {
           assert.equal(tasks[0]?.lastRunStatus, "failed");
           assert.equal(tasks[0]?.lastRunError, "The run was cancelled.");
         }

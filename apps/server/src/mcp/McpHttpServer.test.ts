@@ -109,7 +109,9 @@ const client = McpSchema.McpServerClient.of({
 const layerTest = McpHttpServer.layerPreviewToolkit.pipe(
   Layer.provideMerge(McpHttpServer.layerInProcessMcpServer),
   Layer.provideMerge(McpToolAccessTestkit.liveThreadsLayer),
-  Layer.provideMerge(PreviewAutomationBroker.layer),
+  Layer.provideMerge(
+    Layer.effect(PreviewAutomationBroker.PreviewAutomationBroker, PreviewAutomationBroker.make),
+  ),
   Layer.provideMerge(ServerConfig.layerTest(process.cwd(), { prefix: "t3-mcp-http-server-test-" })),
   Layer.provideMerge(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
 );
@@ -1859,7 +1861,7 @@ it.effect("gives outside clients an upload URL on the origin their request reach
   ).pipe(Effect.provide(NodeHttpServer.layerTest)),
 );
 
-it.effect("hides tools for links and refuses another environment while the beta is off", () =>
+it.effect("refuses environment links and thread imports even with legacy settings enabled", () =>
   Effect.scoped(
     Effect.gen(function* () {
       const token = "linksToken";
@@ -1892,6 +1894,17 @@ it.effect("hides tools for links and refuses another environment while the beta 
       );
       const settingsContext = yield* Layer.build(ServerSettings.layerTest());
       const settings = Context.get(settingsContext, ServerSettings.ServerSettingsService);
+      const peerScope = {
+        ...scope,
+        requestNamespace: "client:old-peer",
+        thread: undefined,
+        client: {
+          sessionId: "old-peer",
+          label: "Old peer",
+          access: "full-access",
+          linked: true,
+        },
+      } satisfies McpInvocationContext.McpInvocationScope;
       const serverLayer = McpHttpServer.layerMcpTransport(
         McpHttpServer.toolkitRegistration(
           LinksToolkit,
@@ -1906,6 +1919,14 @@ it.effect("hides tools for links and refuses another environment while the beta 
         Layer.provide(
           Layer.mock(McpSessionRegistry.McpSessionRegistry)({
             resolve: (presented) => Effect.succeed(presented === token ? scope : undefined),
+          }),
+        ),
+        Layer.provide(
+          Layer.mock(McpHttpServer.McpClientAuthenticator)({
+            authenticate: (request) =>
+              Effect.succeed(
+                request.headers.authorization === "Bearer old-peer-token" ? peerScope : undefined,
+              ),
           }),
         ),
       );
@@ -1966,22 +1987,36 @@ it.effect("hides tools for links and refuses another environment while the beta 
       expect(yield* listed()).toEqual(["where"]);
       expect(yield* ranIn(elsewhere)).toMatchObject({
         isError: true,
-        content: [{ text: expect.stringContaining("Linked environments is off on this machine") }],
+        content: [
+          { text: expect.stringContaining("Linked environments are unavailable in B3 Code") },
+        ],
       });
       expect((yield* ranIn(environmentId)).structuredContent).toEqual({ ranIn: "here" });
 
       yield* settings.updateSettings({ linkedEnvironmentsEnabled: true });
-      expect(yield* listed()).toEqual(["links", "where"]);
-      // On, the call goes on to the forwarding, which this server lacks.
+      expect(yield* listed()).toEqual(["where"]);
       expect(yield* ranIn(elsewhere)).toMatchObject({
         isError: true,
-        content: [{ text: expect.stringContaining("cannot reach linked environments") }],
+        content: [
+          { text: expect.stringContaining("Linked environments are unavailable in B3 Code") },
+        ],
       });
+      const importFromPeer = yield* httpClient.post("/mcp", {
+        headers: { ...headers, authorization: "Bearer old-peer-token" },
+        body: HttpBody.jsonUnsafe({
+          jsonrpc: "2.0",
+          id: 3,
+          method: "tools/call",
+          params: { name: "t3_thread_import", arguments: {} },
+        }),
+      });
+      expect(importFromPeer.status).toBe(403);
+      expect(yield* importFromPeer.json).toMatchObject({ error: "linked_environments_off" });
     }),
   ).pipe(Effect.provide(NodeHttpServer.layerTest)),
 );
 
-it.effect("offers agent feedback tools only while the setting is on, to every client", () =>
+it.effect("disables feedback tools even with legacy settings and an agent or CLI credential", () =>
   Effect.scoped(
     Effect.gen(function* () {
       const agentScope: McpInvocationContext.McpThreadInvocationScope = {
@@ -2102,9 +2137,9 @@ it.effect("offers agent feedback tools only while the setting is on, to every cl
       }
 
       yield* settings.updateSettings({ agentFeedback: { mode: "on-request" } });
-      expect(yield* found).toEqual(expect.arrayContaining(["t3_feedback"]));
+      expect(yield* found).toEqual([]);
       for (const token of ["agentToken", "cliToken"]) {
-        expect(yield* listed(token)).toEqual(["t3_feedback"]);
+        expect(yield* listed(token)).toEqual([]);
       }
     }),
   ).pipe(Effect.provide(NodeHttpServer.layerTest)),

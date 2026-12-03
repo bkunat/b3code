@@ -64,6 +64,10 @@ import { ChildProcess, ChildProcessSpawner } from "effect/process";
 
 const LINUX_ICON_SIZES = [16, 22, 24, 32, 48, 64, 128, 256, 512] as const;
 const DESKTOP_APP_ID = "com.t3tools.t3code";
+const B3_MAC_APP_ID = "dev.bkunat.b3code";
+const B3_MAC_PRODUCT_NAME = "B3 Code";
+const B3_MAC_ICON_PATH = "apps/desktop/resources/b3-macos.png";
+const B3_MAC_EXCLUDED_RUNTIME_PACKAGES = ["@cursor/sdk", "@clerk/electron-passkeys"] as const;
 const APPLE_TEAM_ID_PATTERN = /^[A-Z0-9]{10}$/u;
 
 const BuildPlatform = Schema.Literals(["mac", "linux", "win"]);
@@ -649,6 +653,22 @@ export class InlinedExternalPackageError extends Schema.TaggedError<InlinedExter
   }
 }
 
+export class ExcludedMacBundlePackageError extends Schema.TaggedError<ExcludedMacBundlePackageError>()(
+  "ExcludedMacBundlePackageError",
+  { bundlePath: Schema.String, packageName: Schema.String },
+) {
+  override get message(): string {
+    return `${this.bundlePath} references ${this.packageName}, which B3 does not ship. Rebuild from the B3 checkout without --skip-build.`;
+  }
+}
+
+export function verifyMacBundleExcludesRemovedPackages(bundlePath: string, source: string) {
+  const packageName = B3_MAC_EXCLUDED_RUNTIME_PACKAGES.find((name) => source.includes(name));
+  return packageName
+    ? Effect.fail(new ExcludedMacBundlePackageError({ bundlePath, packageName }))
+    : Effect.void;
+}
+
 export class MissingDesktopBuildInputError extends Schema.TaggedError<MissingDesktopBuildInputError>()(
   "MissingDesktopBuildInputError",
   {
@@ -1093,11 +1113,11 @@ export const WSL_RUNTIME_EXTRA_RESOURCES = [
   WSL_RUNTIME_ARCHIVE_EXTRA_RESOURCE,
   WSL_RUNTIME_ARCHIVE_HASH_EXTRA_RESOURCE,
 ] as const;
-export const DESKTOP_EXTRA_RESOURCES = [
-  {
-    from: "apps/desktop/prod-resources/cursor-sdk",
-    to: "node_modules/@cursor",
-  },
+const CURSOR_SDK_EXTRA_RESOURCE = {
+  from: "apps/desktop/prod-resources/cursor-sdk",
+  to: "node_modules/@cursor",
+} as const;
+const DESKTOP_EXTRA_RESOURCES = [
   {
     from: "apps/desktop/prod-resources/resource-monitor",
     to: "resource-monitor",
@@ -1296,7 +1316,7 @@ export function resolveMacPasskeySigningConfiguration(
   }
 
   return {
-    appId: DESKTOP_APP_ID,
+    appId: B3_MAC_APP_ID,
     teamId,
     rpDomains: uniqueRpDomains,
     provisioningProfilePath,
@@ -1436,7 +1456,7 @@ export function resolveFffNativeDependencies(
   );
 }
 
-// macOS and Linux share one app.asar; stage the union of both bundles' external dependencies.
+// macOS and Linux each put both bundles and their externals in one app.asar.
 export function resolveMergedStageDependencies(input: {
   readonly platform: "mac" | "linux";
   readonly serverDependencies: Record<string, string>;
@@ -1444,11 +1464,15 @@ export function resolveMergedStageDependencies(input: {
   readonly arch: typeof BuildArch.Type;
   readonly fffNodeVersion: string;
 }) {
-  return {
+  const dependencies = {
     ...selectCliRuntimeExternalDependencies(input.serverDependencies),
     ...input.desktopDependencies,
     ...resolveFffNativeDependencies(input.platform, input.arch, input.fffNodeVersion),
   };
+  if (input.platform === "mac") {
+    for (const name of B3_MAC_EXCLUDED_RUNTIME_PACKAGES) delete dependencies[name];
+  }
+  return dependencies;
 }
 
 /** Cursor's helper lookup falls through the archive to this real resources tree. */
@@ -1478,13 +1502,6 @@ export function resolveClerkPasskeyNativeArtifacts(
   arch: typeof BuildArch.Type,
 ): readonly ClerkPasskeyNativeArtifact[] {
   const architectures = arch === "universal" ? (["arm64", "x64"] as const) : [arch];
-
-  if (platform === "mac") {
-    return architectures.map((architecture) => ({
-      packageName: `@clerk/electron-passkeys-darwin-${architecture}`,
-      binaryFileName: `electron-passkeys.darwin-${architecture}.node`,
-    }));
-  }
 
   if (platform === "win") {
     return architectures.map((architecture) => ({
@@ -1561,13 +1578,15 @@ const stageClerkPasskeyNativeBinaries = Effect.fn("stageClerkPasskeyNativeBinari
 ) {
   const fs = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
+  const artifacts = resolveClerkPasskeyNativeArtifacts(platform, arch);
+  if (artifacts.length === 0) return;
   const packageEntryPath = yield* fs.realPath(
     path.join(stageAppDir, "node_modules", "@clerk", "electron-passkeys", "index.js"),
   );
   const packageDir = path.dirname(packageEntryPath);
   const packageRequire = NodeModule.createRequire(packageEntryPath);
 
-  for (const artifact of resolveClerkPasskeyNativeArtifacts(platform, arch)) {
+  for (const artifact of artifacts) {
     const sourcePath = yield* Effect.try({
       try: () => packageRequire.resolve(artifact.packageName),
       catch: (cause) =>
@@ -2677,6 +2696,33 @@ const stageWindowsIcons = Effect.fn("build-desktop-artifact.stageWindowsIcons")(
   yield* fs.copyFile(sourceIco, iconPath);
 });
 
+const stageB3MacWebIcons = Effect.fn("build-desktop-artifact.stageB3MacWebIcons")(function* (
+  clientDir: string,
+  sourcePng: string,
+  verbose: boolean,
+) {
+  const path = yield* Path.Path;
+  const icons = [
+    { file: "favicon.ico", size: 48, format: "ico" },
+    { file: "favicon-16x16.png", size: 16, format: "png" },
+    { file: "favicon-32x32.png", size: 32, format: "png" },
+    { file: "apple-touch-icon.png", size: 180, format: "png" },
+    { file: "icon-192x192.png", size: 192, format: "png" },
+    { file: "icon-512x512.png", size: 512, format: "png" },
+  ];
+  yield* Effect.forEach(
+    icons,
+    ({ file, size, format }) =>
+      runCommand(
+        ChildProcess.make(
+          {},
+        )`sips -s format ${format} -z ${size} ${size} ${sourcePng} --out ${path.join(clientDir, file)}`,
+        { label: `sips B3 Code ${file}`, verbose },
+      ),
+    { concurrency: "unbounded", discard: true },
+  );
+});
+
 const validateBundledClientAssets = Effect.fn("build-desktop-artifact.validateBundledClientAssets")(
   function* (clientDir: string) {
     const fs = yield* FileSystem.FileSystem;
@@ -2769,14 +2815,14 @@ export function resolveDesktopWebAssetBrand(version: string): WebAssetBrand {
 export function resolveDesktopBuildIconAssets(version: string): DesktopBuildIconAssets {
   if (resolveDesktopUpdateChannel(version) === "nightly") {
     return {
-      macIconPng: BRAND_ASSET_PATHS.nightlyMacIconPng,
+      macIconPng: B3_MAC_ICON_PATH,
       linuxIconPng: BRAND_ASSET_PATHS.nightlyLinuxIconPng,
       windowsIconIco: BRAND_ASSET_PATHS.nightlyWindowsIconIco,
     };
   }
 
   return {
-    macIconPng: BRAND_ASSET_PATHS.productionMacIconPng,
+    macIconPng: B3_MAC_ICON_PATH,
     linuxIconPng: BRAND_ASSET_PATHS.productionLinuxIconPng,
     windowsIconIco: BRAND_ASSET_PATHS.productionWindowsIconIco,
   };
@@ -2821,16 +2867,16 @@ export const createBuildConfig = Effect.fn("createBuildConfig")(function* (
 ) {
   const buildConfig: Record<string, unknown> = {
     afterPack: (yield* Path.Path).join(yield* RepoRoot, "scripts/prepare-server-compile-cache.cjs"),
-    appId: DESKTOP_APP_ID,
-    productName: resolveDesktopProductName(version),
-    artifactName: "T3-Code-${version}-${arch}.${ext}",
+    appId: platform === "mac" ? B3_MAC_APP_ID : DESKTOP_APP_ID,
+    productName: platform === "mac" ? B3_MAC_PRODUCT_NAME : resolveDesktopProductName(version),
+    artifactName:
+      platform === "mac"
+        ? "B3-Code-${version}-${arch}.${ext}"
+        : "T3-Code-${version}-${arch}.${ext}",
     electronLanguages: [...DESKTOP_ELECTRON_LANGUAGES],
-    // runAsNode stays on: the app starts its server, helpers and the `t3` shim by running this
-    // binary as Node, and that mode still accepts inspector flags.
+    // The bundled server and local helpers run this executable as Node.
     electronFuses: {
       enableNodeCliInspectArguments: false,
-      // Nothing signs an unsigned macOS build after the flip, which voids its ad hoc signature.
-      resetAdHocDarwinSignature: platform === "mac" && !signed,
     },
     files: [
       ...DESKTOP_FILE_EXCLUSIONS,
@@ -2857,9 +2903,16 @@ export const createBuildConfig = Effect.fn("createBuildConfig")(function* (
         }),
     extraResources: [
       ...DESKTOP_EXTRA_RESOURCES,
+      ...(platform === "mac" ? [] : [CURSOR_SDK_EXTRA_RESOURCE]),
       ...(platform === "linux" ? LINUX_CAPTURE_EXTRA_RESOURCES : []),
       ...(platform === "linux" ? LINUX_BROWSER_SECRET_EXTRA_RESOURCES : []),
-      ...(platform === "mac" ? MAC_APPLE_SPEECH_EXTRA_RESOURCES : []),
+      ...(platform === "mac"
+        ? [
+            ...MAC_APPLE_SPEECH_EXTRA_RESOURCES,
+            { from: "LICENSE", to: "LICENSE" },
+            { from: "apps/desktop/prod-resources/B3-NOTICE.txt", to: "B3-NOTICE.txt" },
+          ]
+        : []),
       ...(platform === "win" ? WINDOWS_SERVER_EXTRA_RESOURCES : []),
       ...(platform === "win" && wslRuntimeBundled ? WSL_RUNTIME_EXTRA_RESOURCES : []),
     ],
@@ -2867,7 +2920,7 @@ export const createBuildConfig = Effect.fn("createBuildConfig")(function* (
   const updateChannel = resolveDesktopUpdateChannel(version);
   // Missing publish config infers a GitHub feed from tokens; staging has no repository, so manifest generation would crash.
   buildConfig.publish = null;
-  if (!isDesktopPreviewVersion(version)) {
+  if (platform !== "mac" && !isDesktopPreviewVersion(version)) {
     const publishConfig = yield* resolveGitHubPublishConfig(updateChannel);
     if (publishConfig) {
       buildConfig.publish = [publishConfig];
@@ -2891,46 +2944,27 @@ export const createBuildConfig = Effect.fn("createBuildConfig")(function* (
       extendInfo: {
         // macOS 26 offers Messages/Mail codes in every text field unless opted out.
         NSAutoFillRequiresTextContentTypeForOneTimeCodeOnMac: true,
-        NSLocalNetworkUsageDescription:
-          "T3 Code connects to devices on your local network for remote environments and commands run by terminals and coding agents.",
         NSCalendarsUsageDescription:
-          "Commands you run in T3 Code may need access to your calendars.",
+          "Commands you run in B3 Code may need access to your calendars.",
         NSCalendarsFullAccessUsageDescription:
-          "Commands you run in T3 Code may need to read and write your calendar events.",
+          "Commands you run in B3 Code may need to read and write your calendar events.",
         NSCalendarsWriteOnlyAccessUsageDescription:
-          "Commands you run in T3 Code may need to add events to your calendars.",
+          "Commands you run in B3 Code may need to add events to your calendars.",
         NSScreenCaptureUsageDescription:
-          "T3 Code captures the active window when you use the window capture shortcut.",
+          "B3 Code captures the active window when you use the window capture shortcut.",
         NSCameraUsageDescription:
-          "T3 Code lets commands run by terminals and coding agents use the camera.",
+          "B3 Code lets commands run by terminals and coding agents use the camera.",
         NSMicrophoneUsageDescription:
-          "T3 Code lets commands run by terminals and coding agents use the microphone.",
+          "B3 Code lets commands run by terminals and coding agents use the microphone.",
         NSAppleEventsUsageDescription:
-          "T3 Code lets commands run by terminals and coding agents control other apps.",
+          "B3 Code lets commands run by terminals and coding agents control other apps.",
         NSSpeechRecognitionUsageDescription:
-          "T3 Code transcribes your dictation on this Mac when you choose Apple Speech.",
-        // macOS lists an app under Default web browser only when it opens web
-        // pages as documents as well as http and https links (see protocols).
-        CFBundleDocumentTypes: [
-          {
-            CFBundleTypeName: "Web page",
-            CFBundleTypeRole: "Viewer",
-            LSHandlerRank: "Alternate",
-            LSItemContentTypes: ["public.html", "public.xhtml"],
-          },
-        ],
+          "B3 Code transcribes your dictation on this Mac when you choose Apple Speech.",
       },
-      protocols: [
-        {
-          name: "T3 Code",
-          schemes: ["t3code", "t3code-dev"],
-        },
-        {
-          name: "Web site URL",
-          schemes: ["http", "https"],
-          role: "Viewer",
-        },
-      ],
+      // Keep the renderer's in-process t3code scheme and stored origin. Launch Services owns no B3 URL association.
+      ...(signed
+        ? {}
+        : { identity: "-", hardenedRuntime: false, notarize: false, preAutoEntitlements: false }),
       ...(signed ? { sign: path.join(repoRoot, "scripts/sign-macos.ts") } : {}),
       ...(macPasskeySigning
         ? {
@@ -2944,8 +2978,8 @@ export const createBuildConfig = Effect.fn("createBuildConfig")(function* (
   if (platform === "mac" && target === "dmg") {
     buildConfig.dmg = {
       // Finder caches DMG backgrounds by volume name; give each installer its own.
-      title: `${resolveDesktopProductName(version)} ${version} Installer`,
-      background: `dmg/dmg-background-${updateChannel}.png`,
+      title: `${B3_MAC_PRODUCT_NAME} ${version} Installer`,
+      backgroundColor: "#edf2f5",
       window: {
         width: 640,
         // DMG bounds include Finder's 32px title bar; keep that artwork strip clear.
@@ -3792,7 +3826,11 @@ const buildDesktopArtifactUnlocked = Effect.fn("buildDesktopArtifactUnlocked")(f
     const inlined = new Set<string>();
     const inlinedPackages = new Set<string>();
     for (const chunkName of chunkNames) {
-      const source = yield* fs.readFileString(path.join(distDirs.serverDist, chunkName));
+      const chunkPath = path.join(distDirs.serverDist, chunkName);
+      const source = yield* fs.readFileString(chunkPath);
+      if (options.platform === "mac") {
+        yield* verifyMacBundleExcludesRemovedPackages(chunkPath, source);
+      }
       const scan = findInlinedExternalPackages(source);
       totalRegions += scan.regionCount;
       for (const name of scan.inlined) inlined.add(name);
@@ -3827,6 +3865,14 @@ const buildDesktopArtifactUnlocked = Effect.fn("buildDesktopArtifactUnlocked")(f
     }
   }
 
+  if (options.platform === "mac") {
+    for (const entry of yield* fs.readDirectory(distDirs.desktopDist)) {
+      if (!entry.endsWith(".cjs")) continue;
+      const entryPath = path.join(distDirs.desktopDist, entry);
+      yield* verifyMacBundleExcludesRemovedPackages(entryPath, yield* fs.readFileString(entryPath));
+    }
+  }
+
   if (!(yield* fs.exists(bundledClientEntry))) {
     return yield* new MissingDesktopBuildInputError({
       artifact: "bundled-server-client",
@@ -3835,10 +3881,12 @@ const buildDesktopArtifactUnlocked = Effect.fn("buildDesktopArtifactUnlocked")(f
     });
   }
 
-  const webAssetBrand = resolveDesktopWebAssetBrand(appVersion);
-  yield* applyWebBrandAssets(webAssetBrand, "apps/server/dist/client");
-  yield* Effect.log(`[desktop-artifact] Applied ${webAssetBrand} web client branding.`);
-  yield* validateBundledClientAssets(path.dirname(bundledClientEntry));
+  if (options.platform !== "mac") {
+    const webAssetBrand = resolveDesktopWebAssetBrand(appVersion);
+    yield* applyWebBrandAssets(webAssetBrand, "apps/server/dist/client");
+    yield* Effect.log(`[desktop-artifact] Applied ${webAssetBrand} web client branding.`);
+    yield* validateBundledClientAssets(path.dirname(bundledClientEntry));
+  }
 
   yield* fs.makeDirectory(path.join(stageAppDir, "apps/desktop"), { recursive: true });
   if (options.platform !== "win") {
@@ -3858,15 +3906,20 @@ const buildDesktopArtifactUnlocked = Effect.fn("buildDesktopArtifactUnlocked")(f
       );
     }
   }
-  if (options.platform === "mac" && options.target === "dmg") {
-    yield* stageDesktopDmgBackground(
-      stageResourcesDir,
-      resolveDesktopUpdateChannel(appVersion),
-      options.verbose,
-    );
+  if (options.platform === "mac") {
+    yield* fs.copyFile(path.join(repoRoot, "LICENSE"), path.join(stageAppDir, "LICENSE"));
   }
   if (options.platform !== "win") {
     yield* fs.copy(distDirs.serverDist, path.join(stageAppDir, "apps/server/dist"));
+  }
+  if (options.platform === "mac") {
+    const clientDir = path.join(stageAppDir, "apps/server/dist/client");
+    yield* stageB3MacWebIcons(
+      clientDir,
+      path.join(repoRoot, iconAssets.macIconPng),
+      options.verbose,
+    );
+    yield* validateBundledClientAssets(clientDir);
   }
   yield* stageResourceMonitor({
     repoRoot,
@@ -3973,7 +4026,7 @@ const buildDesktopArtifactUnlocked = Effect.fn("buildDesktopArtifactUnlocked")(f
       ? path.join(stageAppDir, WINDOWS_SERVER_RESOURCE_SOURCE_DIR, WINDOWS_SERVER_ASAR_RESOURCE)
       : undefined;
   const stagePackageJson: StagePackageJson = {
-    name: "t3code",
+    name: options.platform === "mac" ? "b3code" : "t3code",
     version: appVersion,
     buildVersion: appVersion,
     t3codeCommitHash: commitHash,
@@ -3982,10 +4035,12 @@ const buildDesktopArtifactUnlocked = Effect.fn("buildDesktopArtifactUnlocked")(f
     private: true,
     packageManager: rootPackageJson.packageManager,
     description:
-      "T3 Code is an open-source desktop app for coding agents. Work with your existing agent subscriptions, review code changes, and run commands in your projects. Connect from desktop, web, or mobile to continue working remotely.",
+      options.platform === "mac"
+        ? "B3 Code is an unofficial MIT-licensed fork of T3 Code for local coding agents."
+        : "T3 Code is an open-source desktop app for coding agents.",
     license: "MIT",
-    homepage: "https://t3.codes",
-    author: "T3 Tools",
+    homepage: options.platform === "mac" ? "https://github.com/bkunat/b3code" : "https://t3.codes",
+    author: options.platform === "mac" ? "B3 Code contributors" : "T3 Tools",
     main: "apps/desktop/dist-electron/boot.cjs",
     build: yield* createBuildConfig(
       options.platform,
@@ -4056,13 +4111,15 @@ const buildDesktopArtifactUnlocked = Effect.fn("buildDesktopArtifactUnlocked")(f
       verbose: options.verbose,
     });
   }
-  yield* stageCursorSdkPlatformPackages(
-    path.join(
-      options.platform === "win" ? path.join(stageRoot, "server") : stageAppDir,
-      "node_modules",
-    ),
-    path.join(stageProdResourcesDir, "cursor-sdk"),
-  );
+  if (options.platform !== "mac") {
+    yield* stageCursorSdkPlatformPackages(
+      path.join(
+        options.platform === "win" ? path.join(stageRoot, "server") : stageAppDir,
+        "node_modules",
+      ),
+      path.join(stageProdResourcesDir, "cursor-sdk"),
+    );
+  }
   if (
     options.wslRuntime !== undefined &&
     bundlesWslRuntime({ platform: options.platform, runtimeArchivePath: options.wslRuntime })
@@ -4310,7 +4367,7 @@ const buildDesktopArtifactCli = Command.make("build-desktop-artifact", {
     Flag.optional,
   ),
 }).pipe(
-  Command.withDescription("Build a desktop artifact for T3 Code."),
+  Command.withDescription("Build a desktop artifact."),
   Command.withHandler((input) => Effect.flatMap(resolveBuildOptions(input), buildDesktopArtifact)),
 );
 

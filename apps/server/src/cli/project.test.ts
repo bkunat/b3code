@@ -1,3 +1,11 @@
+import {
+  B3_CLI_ROUTE_PREFIX,
+  B3_CLI_SESSION_PATH,
+  B3_RUNTIME_PROOF_PATH,
+  makeB3CliAuthorization,
+} from "../b3RuntimeIdentity.ts";
+import { testB3Owner, withB3ProofFixture } from "../testUtils/b3RuntimeProof.ts";
+import { holdServerOwnershipLock } from "../serverOwnership.ts";
 import * as OtelEnvironment from "@t3tools/shared/otelEnvironment";
 import { DEFAULT_SIGNAL_EXPORT } from "@t3tools/shared/observability";
 // @effect-diagnostics nodeBuiltinImport:off - CLI integration uses temporary Node paths.
@@ -223,10 +231,13 @@ it.effect(
       const liveBaseDir = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "t3-v2-project-live-"));
       yield* persistServerRuntimeState({
         path: NodePath.join(liveBaseDir, "userdata", "server-runtime.json"),
-        state: yield* makePersistedServerRuntimeState({
-          config: { host: "127.0.0.1", devUrl: undefined },
-          port: 3_773,
-        }),
+        state: {
+          ...(yield* makePersistedServerRuntimeState({
+            config: { host: "127.0.0.1", devUrl: undefined },
+            port: 3_773,
+          })),
+          ownerId: testB3Owner,
+        },
       });
       let liveRequests = 0;
       const liveFetch: typeof globalThis.fetch = async () => {
@@ -259,7 +270,7 @@ it.effect(
         "--base-dir",
         liveBaseDir,
       ]).pipe(
-        Effect.provideService(FetchHttpClient.Fetch, liveFetch),
+        Effect.provideService(FetchHttpClient.Fetch, withB3ProofFixture(liveFetch)),
         Effect.match({
           onFailure: (error) => error,
           onSuccess: () => assert.fail("Expected blank --track to fail before live-server RPC."),
@@ -318,10 +329,13 @@ it.effect.each(["snapshot", "mutation"] as const)(
       yield* fs.makeDirectory(workspaceRoot);
       yield* persistServerRuntimeState({
         path: NodePath.join(baseDir, "userdata", "server-runtime.json"),
-        state: yield* makePersistedServerRuntimeState({
-          config: { host: "127.0.0.1", devUrl: undefined },
-          port: 3_773,
-        }),
+        state: {
+          ...(yield* makePersistedServerRuntimeState({
+            config: { host: "127.0.0.1", devUrl: undefined },
+            port: 3_773,
+          })),
+          ownerId: testB3Owner,
+        },
       });
       const now = "2026-01-01T00:00:00.000Z";
       const requestReceived = Promise.withResolvers<void>();
@@ -353,7 +367,7 @@ it.effect.each(["snapshot", "mutation"] as const)(
       };
 
       const add = yield* runCli(["project", "add", workspaceRoot, "--base-dir", baseDir]).pipe(
-        Effect.provideService(FetchHttpClient.Fetch, fetch),
+        Effect.provideService(FetchHttpClient.Fetch, withB3ProofFixture(fetch)),
         Effect.forkChild,
       );
       yield* Effect.promise(() => requestReceived.promise);
@@ -365,6 +379,104 @@ it.effect.each(["snapshot", "mutation"] as const)(
       assert.equal(mutations, 1);
       assert.deepEqual((yield* readProjects(baseDir)).projects, []);
     }).pipe(Effect.provide(NodeServices.layer)),
+);
+
+it.effect("leaves official state untouched before proof and while its ownership lock is held", () =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem;
+    const root = yield* fs.makeTempDirectoryScoped({ prefix: "b3-cli-official-owner-" });
+    const baseDir = NodePath.join(root, "state");
+    const workspaceRoot = NodePath.join(root, "workspace");
+    const paths = yield* ServerConfig.deriveServerPaths(baseDir, undefined);
+    yield* fs.makeDirectory(workspaceRoot);
+    yield* holdServerOwnershipLock(paths.serverRuntimeStatePath);
+    yield* persistServerRuntimeState({
+      path: paths.serverRuntimeStatePath,
+      state: {
+        ...(yield* makePersistedServerRuntimeState({
+          config: { host: "127.0.0.1", devUrl: undefined },
+          port: 3773,
+        })),
+        ownerId: "official-owner",
+      },
+    });
+    const requests: Array<string> = [];
+    const fetch: typeof globalThis.fetch = async (input, init) => {
+      const url = new URL(input instanceof Request ? input.url : String(input));
+      assert.isFalse(new Headers(init?.headers).has("authorization"));
+      requests.push(url.pathname);
+      return new Response("<html>Official T3</html>");
+    };
+    const run = runCli(["project", "add", workspaceRoot, "--base-dir", baseDir]).pipe(
+      Effect.provideService(FetchHttpClient.Fetch, fetch),
+      Effect.flip,
+    );
+    const refused = yield* run;
+    assert.include(refused.message, "could not prove");
+    assert.deepEqual(requests, [B3_RUNTIME_PROOF_PATH]);
+    assert.isFalse(yield* fs.exists(paths.dbPath));
+    assert.isFalse(yield* fs.exists(paths.secretsDir));
+
+    yield* fs.remove(paths.serverRuntimeStatePath);
+    const locked = yield* run;
+    assert.include(locked.message, "already owns");
+    assert.deepEqual(requests, [B3_RUNTIME_PROOF_PATH]);
+    assert.isFalse(yield* fs.exists(paths.dbPath));
+    assert.isFalse(yield* fs.exists(paths.secretsDir));
+  }).pipe(Effect.provide(NodeServices.layer)),
+);
+
+it.effect("sends only a launch-bound request if the listener changes after proof", () =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem;
+    const root = yield* fs.makeTempDirectoryScoped({ prefix: "b3-cli-replaced-owner-" });
+    const baseDir = NodePath.join(root, "state");
+    const workspaceRoot = NodePath.join(root, "workspace");
+    const paths = yield* ServerConfig.deriveServerPaths(baseDir, undefined);
+    yield* fs.makeDirectory(workspaceRoot);
+    yield* persistServerRuntimeState({
+      path: paths.serverRuntimeStatePath,
+      state: {
+        ...(yield* makePersistedServerRuntimeState({
+          config: { host: "127.0.0.1", devUrl: undefined },
+          port: 3773,
+        })),
+        ownerId: testB3Owner,
+      },
+    });
+    const replacement = yield* makeB3CliAuthorization("replacement-owner");
+    const requests: Array<{ path: string; authorization: string | undefined }> = [];
+    const replacementFetch: typeof globalThis.fetch = async (input, init) => {
+      const url = new URL(input instanceof Request ? input.url : String(input));
+      const authorization = new Headers(init?.headers).get("authorization");
+      requests.push({ path: url.pathname, authorization: authorization ?? undefined });
+      assert.include(authorization ?? "", "B3-CLI ");
+      assert.notInclude(authorization ?? "", "Bearer ");
+      return new Response(null, { status: 404 });
+    };
+    yield* runCli(["project", "add", workspaceRoot, "--base-dir", baseDir]).pipe(
+      Effect.provideService(FetchHttpClient.Fetch, withB3ProofFixture(replacementFetch)),
+      Effect.flip,
+    );
+    assert.equal(requests.length, 1);
+    assert.isTrue(requests[0]?.path.startsWith(B3_CLI_ROUTE_PREFIX + "/"));
+    const opened = yield* replacement.open(requests[0]?.authorization);
+    assert.equal(opened._tag, "None");
+    assert.isFalse(yield* fs.exists(paths.dbPath));
+    assert.isFalse(yield* fs.exists(paths.secretsDir));
+    requests.length = 0;
+    const replacedAfterProof = withB3ProofFixture(replacementFetch, { skipSession: true });
+    yield* runCli(["project", "add", workspaceRoot, "--base-dir", baseDir]).pipe(
+      Effect.provideService(FetchHttpClient.Fetch, replacedAfterProof),
+      Effect.flip,
+    );
+    assert.deepEqual(
+      requests.map(({ path }) => path),
+      [B3_CLI_SESSION_PATH],
+    );
+    assert.isFalse(yield* fs.exists(paths.dbPath));
+    assert.isFalse(yield* fs.exists(paths.secretsDir));
+  }).pipe(Effect.provide(NodeServices.layer)),
 );
 
 it.effect("does not send a token to whatever took over a dead server's port", () =>

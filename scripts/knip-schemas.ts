@@ -11,6 +11,7 @@ import * as Schema from "effect/Schema";
 import type { Preprocessor } from "knip";
 // Knip needs the legacy compiler API, which TypeScript 7 no longer exports.
 import ts from "typescript-legacy";
+import { upstreamOnlyExports } from "./knip-b3-exports.ts";
 
 const schemaTypeId = "~effect/Schema/Schema";
 
@@ -197,7 +198,6 @@ const checkProjects = (
     });
 };
 
-// Drops unused-export issues whose every symbol is an Effect schema.
 const dropSchemas = Effect.fn("knipSchemas.dropSchemas")(function* (
   options: Parameters<Preprocessor>[0],
 ) {
@@ -215,6 +215,19 @@ const dropSchemas = Effect.fn("knipSchemas.dropSchemas")(function* (
         options.counters[category] -= Object.keys(issues).length;
         delete options.issues[category][filePath];
       }
+    }
+  }
+
+  if (NodePath.resolve(options.cwd) === NodePath.resolve(import.meta.dirname, "..")) {
+    for (const [filePath, issues] of Object.entries(options.issues.exports)) {
+      const retained = upstreamOnlyExports[repoPath(options.cwd, filePath)];
+      if (!retained) continue;
+      for (const [key, issue] of Object.entries(issues)) {
+        if (!retained.includes(issue.symbol)) continue;
+        delete issues[key];
+        options.counters.exports--;
+      }
+      if (Object.keys(issues).length === 0) delete options.issues.exports[filePath];
     }
   }
 

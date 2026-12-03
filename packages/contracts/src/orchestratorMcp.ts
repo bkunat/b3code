@@ -116,16 +116,10 @@ export const OrchestratorMcpTarget = Schema.Struct({
     }),
   ),
   environmentId: Schema.optional(
-    EnvironmentId.annotate({
-      description:
-        "Linked environment to run in. Provider and model default to yours; others come from `orchestrator_capabilities` with this `environmentId`.",
-    }),
+    EnvironmentId.annotate({ description: "Omit this field to use the local environment." }),
   ),
   projectId: Schema.optional(
-    ProjectId.annotate({
-      description:
-        "With `environmentId`: its project to run in. Default: the one with this project's repository.",
-    }),
+    ProjectId.annotate({ description: "The current thread's project. Usually omitted." }),
   ),
 });
 export type OrchestratorMcpTarget = typeof OrchestratorMcpTarget.Type;
@@ -333,15 +327,10 @@ const OrchestratorMcpProjectTarget = Schema.optional(
   }),
 );
 
-/**
- * A linked environment to act in instead of this one. The tools that take it
- * forward the call there, where the link's access and the caller's own modes
- * both apply.
- */
+/** Legacy targets are accepted so callers get an explicit refusal for other environments. */
 export const OrchestratorMcpEnvironmentTarget = Schema.optional(
   EnvironmentId.annotate({
-    description:
-      "Linked environment to act in. Omit for this one. Ids are then that environment's.",
+    description: "Omit this field to use the local environment.",
   }),
 );
 

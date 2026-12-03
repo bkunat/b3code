@@ -122,6 +122,7 @@ const localNow = DateTime.withCurrentZoneLocal(DateTime.nowInCurrentZone);
 
 const make = Effect.fn("WorkflowEngine.make")(function* (
   registered: ReadonlyArray<readonly [WorkflowDefinition, EngineWorkflow]>,
+  webhookTriggersEnabled: boolean,
 ) {
   const store = yield* WorkflowStore.WorkflowStore;
   const keyValues = yield* KeyValues;
@@ -638,11 +639,13 @@ const make = Effect.fn("WorkflowEngine.make")(function* (
   }).pipe(Effect.withSpan("Workflows.fireWatches"));
 
   const hooks = yield* Effect.forEach(
-    latestDefinitions.flatMap((definition) =>
-      definition.triggers.flatMap((trigger) =>
-        trigger.kind === "webhook" ? [{ definition, trigger }] : [],
-      ),
-    ),
+    webhookTriggersEnabled
+      ? latestDefinitions.flatMap((definition) =>
+          definition.triggers.flatMap((trigger) =>
+            trigger.kind === "webhook" ? [{ definition, trigger }] : [],
+          ),
+        )
+      : [],
     Effect.fnUntraced(function* ({ definition, trigger }) {
       const hookId = hookIdOf(definition.name, trigger.name);
       const token = yield* store.hookToken(hookId, yield* random.uuidV4());
@@ -1495,6 +1498,7 @@ const make = Effect.fn("WorkflowEngine.make")(function* (
 export const layer = (
   definitions: ReadonlyArray<WorkflowDefinition>,
   store: typeof WorkflowStore.layer = WorkflowStore.layer,
+  { webhookTriggersEnabled = true }: { readonly webhookTriggersEnabled?: boolean } = {},
 ) => {
   const registered = definitions.map(
     (definition) => [definition, engineWorkflow(definition)] as const,
@@ -1503,7 +1507,7 @@ export const layer = (
     Layer.empty,
     ...registered.map(([definition, engine]) => layerDefinition(definition, engine)),
   );
-  return Layer.effect(Workflows, make(registered)).pipe(
+  return Layer.effect(Workflows, make(registered, webhookTriggersEnabled)).pipe(
     Layer.provide(layerDefinitions),
     Layer.provide(store),
     Layer.provide(Layer.merge(layerKeyValues, layerEngineLink)),

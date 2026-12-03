@@ -54,6 +54,7 @@ import {
   validateLinuxPackagedPayload,
   validateMacPackagedPayload,
   validateWindowsPackagedPayload,
+  verifyMacBundleExcludesRemovedPackages,
   verifyPackagedBundleIsSelfContained,
   WindowsPrimaryNativeProbeError,
   WindowsDesktopBuildPrerequisitesMissingError,
@@ -507,7 +508,7 @@ it.layer(NodeServices.layer)("build-desktop-artifact", (it) => {
     }),
   );
 
-  it.effect("omits update feeds for pull request preview builds", () =>
+  it.effect("omits macOS update feeds for preview and regular builds", () =>
     Effect.gen(function* () {
       const preview = yield* createBuildConfig(
         "mac",
@@ -540,14 +541,12 @@ it.layer(NodeServices.layer)("build-desktop-artifact", (it) => {
 
       assert.isNull(preview.publish);
       assert.isNull(previewChannel.publish);
-      assert.deepStrictEqual(release.publish, [
-        {
-          provider: "github",
-          owner: "pingdotgg",
-          repo: "t3code",
-          releaseType: "release",
-        },
-      ]);
+      assert.isNull(release.publish);
+      assert.equal(release.appId, "dev.bkunat.b3code");
+      assert.equal(release.productName, "B3 Code");
+      assert.notProperty(release.mac, "protocols");
+      assert.propertyVal(release.mac, "identity", "-");
+      assert.propertyVal(release.mac, "notarize", false);
     }).pipe(
       Effect.provide(
         ConfigProvider.layer(
@@ -614,20 +613,15 @@ it.layer(NodeServices.layer)("build-desktop-artifact", (it) => {
       // The desktop app starts its server and the `t3` shim by running its own binary as Node.
       assert.deepEqual(yield* fuses("linux", "AppImage", false), {
         enableNodeCliInspectArguments: false,
-        resetAdHocDarwinSignature: false,
       });
       assert.deepEqual(yield* fuses("win", "nsis", false), {
         enableNodeCliInspectArguments: false,
-        resetAdHocDarwinSignature: false,
       });
-      // Nothing signs an unsigned macOS build after the flip, so the flip re-signs it ad hoc.
       assert.deepEqual(yield* fuses("mac", "dmg", false), {
         enableNodeCliInspectArguments: false,
-        resetAdHocDarwinSignature: true,
       });
       assert.deepEqual(yield* fuses("mac", "dmg", true), {
         enableNodeCliInspectArguments: false,
-        resetAdHocDarwinSignature: false,
       });
     }),
   );
@@ -701,7 +695,7 @@ it.layer(NodeServices.layer)("build-desktop-artifact", (it) => {
     }),
   );
 
-  it("stages only the externals of both bundles in merged packages", () => {
+  it("stages both bundles' runtime externals and excludes Cursor and Clerk passkeys from B3", () => {
     assert.deepStrictEqual(
       resolveMergedStageDependencies({
         platform: "mac",
@@ -714,17 +708,19 @@ it.layer(NodeServices.layer)("build-desktop-artifact", (it) => {
           "node-pty": "1.1.0",
         },
         desktopDependencies: {
+          "@clerk/electron-passkeys": "1.0.0",
           "@napi-rs/keyring": "1.3.0",
+          "electron-webauthn": "1.0.0",
           "playwright-core": "1.60.0",
         },
         arch: "arm64",
         fffNodeVersion: "0.9.4",
       }),
       {
-        "@cursor/sdk": "1.0.22",
         "@ff-labs/fff-node": "0.9.4",
         "node-pty": "1.1.0",
         "@napi-rs/keyring": "1.3.0",
+        "electron-webauthn": "1.0.0",
         "playwright-core": "1.60.0",
         "@ff-labs/fff-bin-darwin-arm64": "0.9.4",
       },
@@ -733,20 +729,46 @@ it.layer(NodeServices.layer)("build-desktop-artifact", (it) => {
     assert.deepStrictEqual(
       resolveMergedStageDependencies({
         platform: "linux",
-        serverDependencies: { "@ff-labs/fff-node": "0.9.4", "node-pty": "1.1.0", effect: "4.0.0" },
-        desktopDependencies: { "@crowecawcaw/xa11y": "0.13.0" },
+        serverDependencies: {
+          "@cursor/sdk": "1.0.22",
+          "@ff-labs/fff-node": "0.9.4",
+          "node-pty": "1.1.0",
+          effect: "4.0.0",
+        },
+        desktopDependencies: {
+          "@clerk/electron-passkeys": "1.0.0",
+          "@crowecawcaw/xa11y": "0.13.0",
+        },
         arch: "x64",
         fffNodeVersion: "0.9.4",
       }),
       {
+        "@cursor/sdk": "1.0.22",
         "@ff-labs/fff-node": "0.9.4",
         "node-pty": "1.1.0",
+        "@clerk/electron-passkeys": "1.0.0",
         "@crowecawcaw/xa11y": "0.13.0",
         "@ff-labs/fff-bin-linux-x64-gnu": "0.9.4",
         "@ff-labs/fff-bin-linux-x64-musl": "0.9.4",
       },
     );
   });
+
+  it.effect("rejects a stale B3 bundle that can still load a removed runtime package", () =>
+    Effect.gen(function* () {
+      const bundlePath = "dist/CursorAgentSdkWorker-abc.mjs";
+      const error = yield* verifyMacBundleExcludesRemovedPackages(
+        bundlePath,
+        'const sqlite = requireCursorSdk("@cursor/sdk/sqlite");',
+      ).pipe(Effect.flip);
+      assert.equal(error.bundlePath, bundlePath);
+      assert.equal(error.packageName, "@cursor/sdk");
+      yield* verifyMacBundleExcludesRemovedPackages(
+        "dist-electron/main.cjs",
+        'const webauthn = await import("electron-webauthn");',
+      );
+    }),
+  );
 
   it.effect("ships Cursor platform assets outside asar for spawning and native loading", () =>
     Effect.scoped(
@@ -1627,7 +1649,7 @@ it.layer(NodeServices.layer)("build-desktop-artifact", (it) => {
     });
 
     assert.deepStrictEqual(configuration, {
-      appId: "com.t3tools.t3code",
+      appId: "dev.bkunat.b3code",
       teamId: "ABC1234567",
       rpDomains: ["example.clerk.accounts.dev"],
       provisioningProfilePath: "/tmp/t3code.provisionprofile",
@@ -1650,7 +1672,7 @@ it.layer(NodeServices.layer)("build-desktop-artifact", (it) => {
       "clerk.example.com",
       "example.clerk.accounts.dev",
     ]);
-    assert.include(entitlements, "<string>ABC1234567.com.t3tools.t3code</string>");
+    assert.include(entitlements, "<string>ABC1234567.dev.bkunat.b3code</string>");
     assert.include(entitlements, "<string>webcredentials:clerk.example.com</string>");
     assert.include(entitlements, "<string>webcredentials:example.clerk.accounts.dev</string>");
     assert.include(entitlements, "<key>com.apple.security.cs.allow-jit</key>");

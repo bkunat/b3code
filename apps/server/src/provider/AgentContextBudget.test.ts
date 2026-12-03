@@ -1,7 +1,7 @@
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { expect, it } from "@effect/vitest";
-import { ProviderInstanceId } from "@t3tools/contracts";
+import { EnvironmentId, ProviderInstanceId, ThreadId } from "@t3tools/contracts";
 import { McpProviderSessions } from "@t3tools/provider-core/server/McpProviderSessions";
 import * as ThreadViewers from "../orchestration-v2/ThreadViewers.ts";
 import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
@@ -22,7 +22,10 @@ import { HostResources } from "../resourceTelemetry/HostResources.ts";
 import { TaskFolders } from "../workspace/TaskFolders.ts";
 import * as McpHttpServer from "../mcp/McpHttpServer.ts";
 import * as McpInvocationContext from "../mcp/McpInvocationContext.ts";
-import { PreviewAutomationBroker } from "../mcp/PreviewAutomationBroker.ts";
+import {
+  layer as layerPreviewAutomation,
+  PreviewAutomationBroker,
+} from "../mcp/PreviewAutomationBroker.ts";
 import {
   CLAUDE_PROVIDER,
   makeClaudeQueryOptions,
@@ -132,7 +135,7 @@ const codexAdditionalContext = () =>
   Object.values(
     buildCodexAdditionalContext(
       { model: "gpt-6.1-sol", modelName: "GPT-6.1 Sol", reasoningEffort: "high" },
-      { browser: true, device: true },
+      { browser: false, device: true },
     ),
   )
     .map((entry) => entry.value)
@@ -158,6 +161,57 @@ it.effect(
         ["send_to_user", { "anthropic/alwaysLoad": true }],
       ]);
     }).pipe(Effect.provide(layerAdvertisedTools)),
+);
+
+it.effect("advertises local tools without browser or linked environment tools", () =>
+  Effect.gen(function* () {
+    const mcp = yield* McpServer.McpServer;
+    const names = mcp.tools.map(({ tool }) => tool.name);
+    expect(names).toEqual(
+      expect.arrayContaining([
+        "delegate_task",
+        "device_open",
+        "device_list",
+        "device_screenshot",
+        "html_render",
+        "schedule_task",
+        "pull_request_list",
+        "t3_thread_launch",
+      ]),
+    );
+    expect(
+      names.filter((name) =>
+        /^(preview_|t3_preview_|t3_environment_link)|^t3_thread_(handoff|import)$|^t3_feedback$/.test(
+          name,
+        ),
+      ),
+    ).toEqual([]);
+  }).pipe(Effect.provide(layerAdvertisedTools)),
+);
+
+it.effect("rejects direct browser automation calls with a legacy preview capability", () =>
+  Effect.gen(function* () {
+    const broker = yield* PreviewAutomationBroker;
+    const error = yield* broker
+      .invoke<never>({
+        operation: "open",
+        input: { url: "http://127.0.0.1:8080" },
+        scope: {
+          environmentId: EnvironmentId.make("local"),
+          thread: {
+            threadId: ThreadId.make("browser-disabled"),
+            providerInstanceId: ProviderInstanceId.make("codex"),
+            providerSessionId: "old-session",
+          },
+          client: undefined,
+          requestNamespace: "old-session",
+          capabilities: new Set(["preview"]),
+          issuedAt: 1,
+        },
+      })
+      .pipe(Effect.flip);
+    expect(error._tag).toBe("PreviewAutomationUnavailableError");
+  }).pipe(Effect.provide(layerPreviewAutomation)),
 );
 
 // CI rejects a PR that raises any value above main's agentContextBudget.json, so growth
