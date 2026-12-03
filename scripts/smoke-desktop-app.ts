@@ -8,7 +8,7 @@ import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 import * as NodeTimersPromises from "node:timers/promises";
 import * as NodeUtil from "node:util";
-import { chromium, type Browser } from "playwright-core";
+import { chromium, type Browser, type BrowserContext, type Page } from "playwright-core";
 
 // A snapshot from an older build on purpose: the packaged server must migrate it forward, as it
 // does for every upgrading user. It holds one project and two threads, nothing else.
@@ -16,6 +16,7 @@ const FIXTURE_DB = NodePath.join(import.meta.dirname, "fixtures/desktop-launch/s
 const THREAD_TITLE = "Release launch check";
 const THREAD_MESSAGE = "The release opens and shows this thread.";
 const STEP_TIMEOUT_MS = 60_000;
+const DESKTOP_PAGE_URL = /^t3code(?:-dev)?:\/\/app(?:\/|$)/;
 
 const { values } = NodeUtil.parseArgs({
   options: {
@@ -66,10 +67,50 @@ const waitForDevToolsEndpoint = (child: NodeChildProcess.ChildProcess) =>
     child.once("exit", onExit);
   });
 
+async function waitForDesktopPage(context: BrowserContext): Promise<Page> {
+  const seenUrls = new Set<string>();
+  const recordUrl = (page: Page) => {
+    const url = page.url();
+    seenUrls.add(
+      url.startsWith("data:")
+        ? "data: (splash or recovery)"
+        : url.split(/[?#]/u, 1)[0] || "about:blank",
+    );
+  };
+  const waitForNavigation = async (page: Page) => {
+    recordUrl(page);
+    await page.waitForURL(DESKTOP_PAGE_URL, { timeout: STEP_TIMEOUT_MS, waitUntil: "commit" });
+    return page;
+  };
+  const futurePage = context.waitForEvent("page", {
+    predicate: (page) =>
+      waitForNavigation(page).then(
+        () => true,
+        () => false,
+      ),
+    timeout: STEP_TIMEOUT_MS,
+  });
+  // A page can already exist at attach time or navigate from about:blank after it appears.
+  try {
+    return await Promise.any([futurePage, ...context.pages().map(waitForNavigation)]);
+  } catch (cause) {
+    context.pages().forEach(recordUrl);
+    throw new Error(
+      `The main window did not open. Pages seen: ${[...seenUrls].join(", ") || "none"}.`,
+      {
+        cause,
+      },
+    );
+  }
+}
+
 let step = "launching the app";
 let child: NodeChildProcess.ChildProcess | undefined;
 let browser: Browser | undefined;
+let page: Page | undefined;
 try {
+  const inheritedEnv = { ...process.env };
+  delete inheritedEnv.ELECTRON_RUN_AS_NODE;
   child = NodeChildProcess.spawn(
     executable,
     [
@@ -82,7 +123,7 @@ try {
     {
       stdio: ["ignore", "inherit", "pipe"],
       env: {
-        ...process.env,
+        ...inheritedEnv,
         XDG_CONFIG_HOME: NodePath.join(home, ".config"),
         XDG_DATA_HOME: NodePath.join(home, ".local/share"),
         T3CODE_HOME: t3Home,
@@ -94,32 +135,31 @@ try {
   );
   const endpoint = await waitForDevToolsEndpoint(child);
   browser = await chromium.connectOverCDP(endpoint, { timeout: STEP_TIMEOUT_MS });
-  // A backend that never starts leaves no window, or only the "could not start" window, so the
-  // thread wait below fails either way and its screenshot shows the startup error.
-  step = "waiting for the first window";
+  step = "waiting for the main window";
   const context = browser.contexts()[0];
   if (!context) throw new Error("The app exposed no browser context over DevTools.");
-  const page =
-    context.pages()[0] ?? (await context.waitForEvent("page", { timeout: STEP_TIMEOUT_MS }));
-  try {
-    step = `finding "${THREAD_TITLE}" in the sidebar`;
-    const thread = page.locator("li[data-thread-item]", { hasText: THREAD_TITLE });
-    await thread.waitFor({ timeout: STEP_TIMEOUT_MS });
-    step = "opening the thread";
-    await thread.click();
-    await page.getByText(THREAD_MESSAGE).waitFor({ timeout: STEP_TIMEOUT_MS });
-  } catch (error) {
-    NodeFS.mkdirSync(artifactsDir, { recursive: true });
-    await page
-      .screenshot({ path: NodePath.join(artifactsDir, "window.png"), timeout: 10_000 })
-      .catch(() => {});
-    throw error;
-  }
+  page = await waitForDesktopPage(context);
+  step = `finding "${THREAD_TITLE}" in the sidebar`;
+  const thread = page.locator("li[data-thread-item]", { hasText: THREAD_TITLE });
+  await thread.waitFor({ timeout: STEP_TIMEOUT_MS });
+  step = "opening the thread";
+  await thread.click({ timeout: STEP_TIMEOUT_MS });
+  await page.getByText(THREAD_MESSAGE).waitFor({ timeout: STEP_TIMEOUT_MS });
   console.log("Desktop launch check passed: the app opened and showed the seeded thread.");
 } catch (error) {
   console.error(`Desktop launch check failed while ${step}.`);
   NodeFS.mkdirSync(artifactsDir, { recursive: true });
   console.error(error instanceof Error ? error.message : error);
+  const screenshotPage =
+    page && !page.isClosed()
+      ? page
+      : browser
+          ?.contexts()[0]
+          ?.pages()
+          .findLast((candidate) => !candidate.isClosed());
+  await screenshotPage
+    ?.screenshot({ path: NodePath.join(artifactsDir, "window.png"), timeout: 10_000 })
+    .catch(() => {});
   const logs = NodePath.join(t3Home, "userdata/logs");
   if (NodeFS.existsSync(logs)) {
     NodeFS.cpSync(logs, NodePath.join(artifactsDir, "logs"), { recursive: true });
